@@ -100,8 +100,8 @@ enum HomeSource: Hashable, Identifiable {
             guard let pid = s.pluginID, s.isLivePlugin else { return true }
             return PluginRuntime.supportsCapability(pid, "home") || PluginRuntime.supportsCapability(pid, "category")
         }
-        var list: [HomeSource] = sites.isEmpty ? [.discoverEmpty] : sites.map { .site($0) }
-        if g.showMangaTab { list.append(.manga) }
+        // 漫画 lives in the bottom tab bar only; it is not a Home top source.
+        let list: [HomeSource] = sites.isEmpty ? [.discoverEmpty] : sites.map { .site($0) }
         return list
     }
     /// Every enabled source/feature tab eligible for Home, including ones folded off the top strip.

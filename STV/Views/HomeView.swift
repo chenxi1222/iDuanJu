@@ -36,7 +36,6 @@ struct HomeView: View {
     @State private var channelFilter = "全部"
     @State private var expandedChannelBuckets: Set<String> = []
     @State private var didInitChannelBuckets = false
-    @State private var featuresBucketExpanded = false
     @AppStorage("stv.onboarding.done") private var onboardingDone = false
     @State private var showOnboarding = false
     @Environment(\.layoutMetrics) private var layout
@@ -811,7 +810,6 @@ struct HomeView: View {
         let activeBuckets = HomeChannelBucket.allCases.filter { !(grouped[$0] ?? []).isEmpty }
         let autoExpand = !q.isEmpty || channelFilter != "全部"
         let anyCollapsed = activeBuckets.contains { !expandedChannelBuckets.contains($0.rawValue) }
-        let enabledFeatureCount = [gate.showMangaTab].filter { $0 }.count
         let multiSubBuiltins = visibleItems.filter { $0.subs.count > 1 && matches($0) }
 
         return DSSheet("频道管理", subtitle: "首页显示 \(visibleItems.count) 个 · 已收起 \(hiddenItems.count) 个（搜索均可用）") {
@@ -1178,47 +1176,6 @@ struct HomeView: View {
                             }
                         }
 
-                        // Collapsible Feature & Navigation Toggles card
-                        VStack(spacing: 0) {
-                            Button {
-                                DS.tick()
-                                withAnimation(DS.motion(DS.select, reduce: reduceMotion)) { featuresBucketExpanded.toggle() }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "switch.2")
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundStyle(STVTheme.secondary)
-                                        .frame(width: 28, height: 28)
-                                        .background(STVTheme.glass, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    Text("功能频道与导航开关")
-                                        .font(.system(size: 15, weight: .bold))
-                                        .foregroundStyle(STVTheme.text)
-                                    Text("\(enabledFeatureCount)/1")
-                                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(STVTheme.secondary)
-                                        .padding(.horizontal, 7).padding(.vertical, 2)
-                                        .background(STVTheme.glass, in: Capsule())
-                                    Spacer(minLength: 4)
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(STVTheme.tertiary)
-                                        .rotationEffect(.degrees(featuresBucketExpanded ? 90 : 0))
-                                        .animation(DS.motion(DS.select, reduce: reduceMotion), value: featuresBucketExpanded)
-                                }
-                                .padding(.horizontal, 13).padding(.vertical, 11)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            if featuresBucketExpanded {
-                                Hairline().padding(.leading, 13)
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 8) {
-                                    homeFeatureChip("漫画", on: gate.showMangaTab) { gate.setShowMangaTab(!gate.showMangaTab) }
-                                }
-                                .padding(12)
-                            }
-                        }
-                        .dsCard(16)
                     } else {
                         // Mode 2: 顶栏排序（仅聚焦首页已显示标签的顺序整理）
                         if !importedItems.isEmpty || !gate.homeOrder.isEmpty || !hiddenItems.isEmpty {

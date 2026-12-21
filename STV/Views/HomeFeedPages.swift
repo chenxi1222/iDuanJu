@@ -387,7 +387,7 @@ struct HomePluginsEmptyPage: View {
                 DSEmptyState(
                     "暂未安装片源插件",
                     systemImage: "puzzlepiece.extension",
-                    message: "App 保持纯净，不内置第三方片源与插件。你可以导入外部 .idjplugin 插件包、添加订阅，或向右滑动使用漫画。"
+                    message: "App 保持纯净，不内置第三方片源与插件。你可以导入外部 .idjplugin 插件包或添加订阅；漫画在底栏。"
                 )
                 NavigationLink(value: Route.plugins) {
                     PillButtonLabel(title: "前往安装插件")

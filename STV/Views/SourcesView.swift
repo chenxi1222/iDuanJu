@@ -57,7 +57,6 @@ struct SourcesView: View {
                             showBottomTabOrder = true
                         }
                         .accessibilityIdentifier("sources.bottomTabOrder")
-                        DSToggleRow("显示「漫画」标签", isOn: Binding(get: { gate.showMangaTab }, set: { gate.setShowMangaTab($0) }), icon: "book")
                     }
                     DSSection("插件", separatorInset: 58) {
                         DSLinkRow("插件管理", route: Route.plugins, icon: "puzzlepiece.extension", subtitle: "导入 .idjplugin 插件、订阅与账号登录")
