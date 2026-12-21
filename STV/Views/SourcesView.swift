@@ -32,7 +32,7 @@ struct SourcesView: View {
     }
 
     private var bottomTabSummary: String {
-        RootTabView.visibleItems(showMusic: gate.showMusicTab, showNovel: gate.showNovelTab)
+        RootTabView.visibleItems()
             .map(\.title)
             .joined(separator: " · ")
     }
@@ -86,7 +86,7 @@ struct SourcesView: View {
                         }
                     }
                     DSSection("漫画（默认隐藏）",
-                              footer: "开启后，已安装的成人插件、频道或漫画源才会出现在「发现」和「搜索」里；关闭后收藏、观看记录仍保留在本机，只是不再显示。",
+                              footer: "开启后，已安装的成人插件或漫画源才会出现在「发现」和「搜索」里；关闭后收藏、观看记录仍保留在本机，只是不再显示。",
                               separatorInset: 58) {
                         DSToggleRow("成人漫画源", isOn: Binding(get: { gate.adultManga }, set: { gate.setAdultManga($0) }), icon: "book.closed",
                                     subtitle: "控制你自行安装的成人漫画插件；插件结果一律过滤未成年人相关标签")
@@ -334,7 +334,7 @@ struct SourcesView: View {
         }
 
         private func reloadItems() {
-            items = RootTabView.visibleItems(showMusic: gate.showMusicTab, showNovel: gate.showNovelTab)
+            items = RootTabView.visibleItems()
         }
 
         var body: some View {
@@ -715,16 +715,6 @@ struct LicensesView: View {
                 .padding(16)
                 .dsCard(18)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("TDLibKit / TDLib").font(.headline).foregroundStyle(STVTheme.text)
-                    Text("TDLibKit：MIT · TDLib：Boost Software License 1.0").font(.subheadline).foregroundStyle(STVTheme.secondary)
-                    Link("github.com/Swiftgram/TDLibKit", destination: URL(string: "https://github.com/Swiftgram/TDLibKit")!).font(.subheadline).tint(STVTheme.accent)
-                    Link("github.com/tdlib/td", destination: URL(string: "https://github.com/tdlib/td")!).font(.subheadline).tint(STVTheme.accent)
-                    Text("用于频道 TDLib 登录（私有频道、频道内搜索、机器人 /start）。只使用你自己填写的 api_id / api_hash。").font(.caption).foregroundStyle(STVTheme.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
-                .dsCard(18)
-                VStack(alignment: .leading, spacing: 8) {
                     Text("QuickJS-ng").font(.headline).foregroundStyle(STVTheme.text)
                     Text("MIT License · Copyright © 2017-2024 Fabrice Bellard, Charlie Gordon; © 2023-2025 Ben Noordhuis, Saúl Ibarra Corretgé").font(.subheadline).foregroundStyle(STVTheme.secondary)
                     Link("github.com/quickjs-ng/quickjs", destination: URL(string: "https://github.com/quickjs-ng/quickjs")!).font(.subheadline).tint(STVTheme.accent)
@@ -749,8 +739,8 @@ struct LicensesView: View {
                 .padding(16)
                 .dsCard(18)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("MangaDex API · 包子漫画 · Telegram 网页预览").font(.headline).foregroundStyle(STVTheme.text)
-                    Text("漫画与频道解析均为本应用独立实现；MangaDex 只请求全年龄/轻度分级内容。").font(.caption).foregroundStyle(STVTheme.secondary)
+                    Text("MangaDex API · 包子漫画").font(.headline).foregroundStyle(STVTheme.text)
+                    Text("漫画解析为本应用独立实现；MangaDex 只请求全年龄/轻度分级内容。").font(.caption).foregroundStyle(STVTheme.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)

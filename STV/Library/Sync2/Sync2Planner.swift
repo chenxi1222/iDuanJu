@@ -10,8 +10,8 @@ struct Sync2TransferPlan: Equatable, Sendable {
 /// 纯逻辑的增量规划，与网络无关；三端共用 `shared/sync/sync-v2-cases.json` 覆盖。
 enum Sync2Planner {
     /// - Parameters:
-    ///   - remote: 当前远端 manifest 的六段描述符；没有 manifest 时为 nil。
-    ///   - local: 本轮待上传的六段描述符；只下载的路径为 nil。
+    ///   - remote: 当前远端 manifest 的三段描述符；没有 manifest 时为 nil。
+    ///   - local: 本轮待上传的三段描述符；只下载的路径为 nil。
     ///   - cached: 本地缓存已具备的段哈希。
     static func plan(remote: [Sync2Segment: Sync2SegmentInfo]?,
                      local: [Sync2Segment: Sync2SegmentInfo]?,

@@ -35,11 +35,11 @@ enum HomeSource: Hashable, Identifiable {
     case site(DramaSource)
     /// Shown when no video/shortdrama plugins or CMS sites are installed yet.
     case discoverEmpty
-    /// Telegram 频道 feed (not a drama source; its page is `ChannelFeedView`).
+    /// Historical case kept for persisted keys / folder membership compatibility; no page is shown.
     case channels
     /// 漫画 (MangaHomeView).
     case manga
-    /// 小说 (NovelHomeView: local TXT / EPUB bookshelf).
+    /// Historical case kept for persisted keys / folder membership compatibility; no page is shown.
     case novel
     /// Stable unique identity (never collides even when a plugin shares a display name with a built-in source).
     var key: String {
@@ -361,7 +361,6 @@ struct HomeHeader: Equatable {
 
 private struct HomeHeaderKey: EnvironmentKey { static let defaultValue = HomeHeader() }
 private struct UsesNativeLiquidTabBarKey: EnvironmentKey { static let defaultValue = false }
-private struct NativeTabBottomAccessoryActiveKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
     var homeHeader: HomeHeader {
         get { self[HomeHeaderKey.self] }
@@ -371,10 +370,6 @@ extension EnvironmentValues {
         get { self[UsesNativeLiquidTabBarKey.self] }
         set { self[UsesNativeLiquidTabBarKey.self] = newValue }
     }
-    var nativeTabBottomAccessoryActive: Bool {
-        get { self[NativeTabBottomAccessoryActiveKey.self] }
-        set { self[NativeTabBottomAccessoryActiveKey.self] = newValue }
-    }
 }
 
 /// Insets from geometry, not from assumptions: a pager cell's position and safe area differ between systems, so a page
@@ -382,7 +377,6 @@ extension EnvironmentValues {
 private struct HomePageInset: ViewModifier {
     @Environment(\.homeHeader) private var header
     @Environment(\.usesNativeLiquidTabBar) private var usesNativeLiquidTabBar
-    @Environment(\.nativeTabBottomAccessoryActive) private var hasBottomAccessory
     @State private var own: VSpan?
     /// A cell that is not on screen yet can report a frame of its own coordinate space: only believe plausible ones.
     private var placed: VSpan? { own.flatMap { abs($0.top - header.pagerTop) < 90 || $0.top < 90 ? $0 : nil } }
@@ -391,7 +385,7 @@ private struct HomePageInset: ViewModifier {
         return max(0, rest.top - (placed?.top ?? header.pagerTop))
     }
     private var bottom: CGFloat {
-        if usesNativeLiquidTabBar { return hasBottomAccessory ? 152 : 92 }
+        if usesNativeLiquidTabBar { return 92 }
         guard let rest = header.rest, let placed else { return header.tabBar }
         return max(0, placed.bottom - rest.bottom)
     }
@@ -408,7 +402,7 @@ private struct HomePageInset: ViewModifier {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *), usesNativeLiquidTabBar {
                 // Hide synthetic UIScrollEdgeEffect blur bands triggered by the invisible Color.clear safe-area spacers
-                // so no milky horizontal cutoff band appears between the Music accessory and TabBar, and no foggy ghost
+                // so no milky horizontal cutoff band appears between the bottom accessory and TabBar, and no foggy ghost
                 // smudges scrolled headers behind the status bar.
                 insetContent.scrollEdgeEffectHidden(true, for: .all)
             } else {

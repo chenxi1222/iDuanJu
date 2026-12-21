@@ -8,9 +8,6 @@ settings:
   SWIFT_VERSION: "5.0"
   TARGETED_DEVICE_FAMILY: "1,2"
 packages:
-  TDLibKit:
-    url: https://github.com/Swiftgram/TDLibKit
-    exactVersion: 1.5.2-tdlib-1.8.69-6126ecae
   QuickJS:
     path: Packages/QuickJS
   MPVKit:
@@ -21,9 +18,20 @@ targets:
     type: application
     platform: iOS
     sources:
-      - STV
+      - path: STV
+        excludes:
+          # Removed features (files kept in repo, not compiled into the app):
+          # novel/audiobook/RSS, music, Telegram channels, TVBox.
+          - "Novel/**"
+          - "Music/**"
+          - "Telegram/**"
+          - "Plugins/PluginNovel.swift"
+          - "Playback/TDLibStream.swift"
+      # Shared design kit lives under Music/ but is used app-wide; keep it.
+      - path: STV/Music/YimengDesignKit.swift
+      # ZoomableImage (used by manga reader) lives under Telegram/Views; keep it.
+      - path: STV/Telegram/Views/ImageViewer.swift
     dependencies:
-      - package: TDLibKit
       - package: QuickJS
         product: CQuickJS
       - package: MPVKit
@@ -86,6 +94,14 @@ targets:
       - path: STVTests
         includes:
           - "**/*.swift"
+        excludes:
+          - "Legado*.swift"
+          - "MusicModuleTests.swift"
+          - "Novel*.swift"
+          - "PluginNovelTests.swift"
+          - "TDLib*.swift"
+          - "TGDeepLinkAndTDLibFirstTests.swift"
+          - "TelegramMangaTests.swift"
       # Preserve fixture subdirectories (000.bin/routes.json recur per source); never flatten or omit them.
       - path: STVTests/Fixtures
         type: folder

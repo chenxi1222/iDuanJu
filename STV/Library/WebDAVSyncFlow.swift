@@ -94,7 +94,7 @@ extension WebDAVSync {
     }
 
     private func pushRound(_ target: Target) async throws -> Data {
-        // 复用同步 v2 的缓存读取，保留对端原生段（Android 偏好、Android 小说文件）。
+        // 复用同步 v2 的缓存读取，保留对端原生段（Android 偏好）。
         let remote = try await sync2.read(target)
         let carryover = remote.archive.flatMap { AppBackup.extractCarryover(from: $0) }
         let localData = try await AppBackup.createBackupData(preserving: carryover)

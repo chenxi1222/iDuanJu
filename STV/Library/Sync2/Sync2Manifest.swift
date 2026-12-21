@@ -1,13 +1,11 @@
 import Foundation
 
-/// 同步 v2 的六个段名（规格见「段映射」，禁止额外段名）。
+/// 同步 v2 的三个段名（规格见「段映射」）。旧 manifest 中的 tvbox / novels / legado
+/// 段（已移除功能）解码时忽略，不下载、不写回。
 enum Sync2Segment: String, CaseIterable, Sendable {
     case prefs
     case portable
     case plugins
-    case tvbox
-    case novels
-    case legado
 }
 
 /// 一个段的描述符：未压缩原始字节的 SHA-256 与字节数。
@@ -50,7 +48,7 @@ struct Sync2Manifest: Codable, Equatable, Sendable {
 
     static func blobPath(_ sha256: String) -> String { "\(folderName)/\(blobsFolderName)/\(sha256)" }
 
-    /// 六个段的描述符；缺任何一段返回 nil。
+    /// 三个段的描述符；缺任何一段返回 nil。旧 manifest 的额外段不在此列。
     var infos: [Sync2Segment: Sync2SegmentInfo]? {
         var out: [Sync2Segment: Sync2SegmentInfo] = [:]
         for segment in Sync2Segment.allCases {
@@ -66,7 +64,7 @@ struct Sync2Manifest: Codable, Equatable, Sendable {
         return try encoder.encode(self)
     }
 
-    /// 严格解码：版本必须为 2，必须恰好包含六个段名，哈希必须是 64 位小写十六进制。
+    /// 解码：版本必须为 2，必须包含当前三个段名（旧版额外段忽略），哈希必须是 64 位小写十六进制。
     static func decode(_ data: Data) throws -> Sync2Manifest {
         guard let manifest = try? JSONDecoder().decode(Sync2Manifest.self, from: data) else {
             throw Sync2Error.corrupt("manifest 无法解析")
@@ -74,7 +72,7 @@ struct Sync2Manifest: Codable, Equatable, Sendable {
         guard manifest.version == version else { throw Sync2Error.corrupt("manifest 版本 \(manifest.version) 不受支持") }
         let names = Set(manifest.segments.keys)
         let expected = Set(Sync2Segment.allCases.map(\.rawValue))
-        guard names == expected else { throw Sync2Error.corrupt("manifest 段名不完整") }
+        guard expected.isSubset(of: names) else { throw Sync2Error.corrupt("manifest 段名不完整") }
         for (name, info) in manifest.segments {
             guard Sync2Codec.isHexDigest(info.sha256) else { throw Sync2Error.corrupt("段 \(name) 的哈希非法") }
             guard info.bytes >= 0 else { throw Sync2Error.corrupt("段 \(name) 的长度非法") }

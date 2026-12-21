@@ -74,7 +74,7 @@ final class MPVMetalView: UIView {
 
 /// MPVKit (`libmpv` + `FFmpeg` + `libdovi` + `libplacebo` + `libass`, LGPL, iOS 15+) playback core.
 /// Handles Dolby Vision (Profile 5/7/8 via libdovi + gpu-next), HDR10/HLG, DTS/DTS-HD/TrueHD/AC3/E-AC3
-/// software decoding, ASS subtitles, custom HTTP headers/cookies, and local loopback proxies (including `/tg/`).
+/// software decoding, ASS subtitles, custom HTTP headers/cookies, and local loopback proxies.
 @MainActor final class MPVPlayerEngine: PlayerEngine {
     let kind = PlayerEngineKind.mpv
     var onFailed: ((Error?) -> Void)?

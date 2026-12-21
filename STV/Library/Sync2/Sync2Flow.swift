@@ -48,7 +48,7 @@ struct Sync2Flow {
         return try? Sync2Manifest.decode(file.data)
     }
 
-    /// 六段全部校验成功后重建归档，任一段失败都抛错（禁止恢复半份归档）。
+    /// 三段全部校验成功后重建归档，任一段失败都抛错（禁止恢复半份归档）。
     private func assemble(_ target: WebDAVSync.Target, _ manifest: Sync2Manifest) async throws -> Data {
         guard let infos = manifest.infos else { throw Sync2Error.corrupt("manifest 段名不完整") }
         var segments: [Sync2Segment: Data] = [:]
@@ -76,7 +76,7 @@ struct Sync2Flow {
 
     // MARK: 写入
 
-    /// 增量上传；六段描述符全部相同时不做任何 PUT。返回可被读回的归档字节（供写基线）。
+    /// 增量上传；三段描述符全部相同时不做任何 PUT。返回可被读回的归档字节（供写基线）。
     func write(_ target: WebDAVSync.Target, remote: Sync2RemoteState?, archive data: Data) async throws -> Data {
         let archive = try AppBackup.decodeArchive(data)
         let remoteArchive = remote?.archive.flatMap { try? AppBackup.decodeArchive($0) }

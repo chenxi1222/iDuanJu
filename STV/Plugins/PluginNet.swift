@@ -3,8 +3,8 @@ import UIKit
 import Darwin
 import CFNetwork
 
-/// Per-plugin cookie jar. Never shared with `HTTPCookieStorage.shared`, other plugins, WebKit's default store,
-/// TDLib or any built-in source. Persisted under the plugin's own directory.
+/// Per-plugin cookie jar. Never shared with `HTTPCookieStorage.shared`, other plugins, WebKit's default store
+/// or any built-in source. Persisted under the plugin's own directory.
 final class PluginCookieJar: @unchecked Sendable {
     private let lock = NSLock()
     private var cookies: [HTTPCookie] = []

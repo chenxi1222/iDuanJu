@@ -16,8 +16,7 @@ enum RootTabNavVisibility {
 
 extension Notification.Name {
     /// Posted whenever the native bottom Dock / TabBar expands (scroll-to-top, tap minimized Dock,
-    /// bottom accessory expanding, returning to root, or dismissing full-screen audio player)
-    /// so collapsible top headers stay in lockstep with the bottom bar.
+    /// or returning to root) so collapsible top headers stay in lockstep with the bottom bar.
     static let stvDockDidExpand = Notification.Name("stv.dock.didExpand")
 }
 
@@ -42,8 +41,6 @@ struct RootTabView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ObservedObject private var musicPlayer = MusicPlayerEngine.shared
-    @ObservedObject private var novelAudio = NovelAudioEngine.shared
     @ObservedObject private var gate = SourceGate.shared
     @ObservedObject private var theme = AppThemeStore.shared
     @State private var tab: Int
@@ -56,11 +53,10 @@ struct RootTabView: View {
     @State private var scrollTopTick = Array(repeating: 0, count: 7)
     @State private var forceExpandDock = false
     @State private var forceExpandDockTask: Task<Void, Never>?
-    @State private var musicDragProgress: CGFloat = 0
     @State private var stableViewportSize: CGSize = .zero
-    @Namespace private var musicPlayerNS
 
     static let mangaTabId = 1
+    /// Legacy tab ids (3 = music, 6 = novel) kept only so old persisted/debug values stay recognisable; no tab uses them.
     static let musicTabId = 3
     static let profileTabId = 4
     static let searchTabId = 5
@@ -77,8 +73,6 @@ struct RootTabView: View {
     }
 
     static func visibleItems(
-        showMusic: Bool,
-        showNovel: Bool = true,
         order: [String],
         labels: [String: String]
     ) -> [TabItem] {
@@ -88,7 +82,7 @@ struct RootTabView: View {
             "manga": (mangaTabId, "漫画", "books.vertical.fill", nil),
             "profile": (profileTabId, "我的", "person.crop.circle.fill", .profile),
         ]
-        let orderedKeys = SourceGate.orderedBottomTabKeys(showMusic: showMusic, showNovel: showNovel, savedOrder: order)
+        let orderedKeys = SourceGate.orderedBottomTabKeys(savedOrder: order)
         return orderedKeys.compactMap { key in
             guard let spec = catalog[key] else { return nil }
             let title = SourceGate.bottomTabDisplayTitle(for: key, defaultTitle: spec.title, labels: labels)
@@ -97,11 +91,9 @@ struct RootTabView: View {
     }
 
     @MainActor
-    static func visibleItems(showMusic: Bool, showNovel: Bool = true) -> [TabItem] {
+    static func visibleItems() -> [TabItem] {
         let gate = SourceGate.shared
         return visibleItems(
-            showMusic: showMusic,
-            showNovel: showNovel,
             order: gate.bottomTabOrder,
             labels: gate.bottomTabLabels
         )
@@ -112,7 +104,7 @@ struct RootTabView: View {
         let initial: Int
         if env["STV_HOME_TAB"] == "manga" || env["STV_HOME_SRC"] == "manga" {
             initial = Self.mangaTabId
-        } else if let raw = env["STV_TAB"], let idx = Int(raw), (0...Self.novelTabId).contains(idx) {
+        } else if let raw = env["STV_TAB"], let idx = Int(raw), [0, Self.mangaTabId, 2, Self.profileTabId, Self.searchTabId].contains(idx) {
             initial = idx
         } else {
             initial = 0
@@ -145,7 +137,7 @@ struct RootTabView: View {
             GeometryReader { geo in
                 let viewport = LayoutMetrics.resolveViewportSize(stable: stableViewportSize, fallback: geo.size)
                 let metrics = LayoutMetrics(width: viewport.width, height: viewport.height)
-            let navItems = Self.visibleItems(showMusic: gate.showMusicTab, showNovel: gate.showNovelTab)
+            let navItems = Self.visibleItems()
             let useNativeLiquidTabBar: Bool = {
                 #if compiler(>=6.2)
                 if #available(iOS 26.0, *) {
@@ -158,17 +150,12 @@ struct RootTabView: View {
             let showRail = showNav && metrics.useRail && !useNativeLiquidTabBar
             let showBottomBar = showNav && !metrics.useRail && !useNativeLiquidTabBar
             let rootBg = STVTheme.bg
-            let playerExpanded = musicPlayer.showFullPlayer
-            let clampedDrag = min(max(musicDragProgress, 0), 1)
-            let rootScale: CGFloat = (!playerExpanded || reduceMotion) ? 1.0 : (0.94 + 0.06 * clampedDrag)
-            let rootCorner: CGFloat = (!playerExpanded || reduceMotion) ? 0 : (18 * (1 - clampedDrag))
-            let rootDim: Double = playerExpanded ? (0.30 * Double(1 - clampedDrag)) : 0
             ZStack {
                 ZStack(alignment: .leading) {
                     Group {
                         #if compiler(>=6.2)
                         if #available(iOS 26.0, *), useNativeLiquidTabBar {
-                            nativeLiquidTabView(navItems: navItems, playerExpanded: playerExpanded)
+                            nativeLiquidTabView(navItems: navItems)
                         } else {
                             customTabContainer(metrics: metrics)
                         }
@@ -194,39 +181,7 @@ struct RootTabView: View {
                                     .accessibilityHidden(!showBottomBar)
                                     .animation(DS.motion(DS.select, reduce: reduceMotion), value: showBottomBar)
                                 }
-                                if !metrics.useRail && novelAudio.shouldShowGlobalMiniBar && !playerExpanded {
-                                    NovelAudioMiniPlayerBar()
-                                        .frame(maxWidth: 440)
-                                        .padding(.horizontal, 16)
-                                        .padding(.bottom, showBottomBar ? 64 : 10)
-                                        .transition(DS.transition(.move(edge: .bottom).combined(with: .opacity), reduce: reduceMotion))
-                                        .animation(DS.motion(DS.select, reduce: reduceMotion), value: showBottomBar)
-                                } else if !metrics.useRail && musicPlayer.shouldShowGlobalMiniBar && !playerExpanded {
-                                    MusicMiniPlayerBar(playerNS: musicPlayerNS)
-                                        .frame(maxWidth: 440)
-                                        .padding(.horizontal, 16)
-                                        .padding(.bottom, showBottomBar ? 64 : 10)
-                                        .transition(DS.transition(.move(edge: .bottom).combined(with: .opacity), reduce: reduceMotion))
-                                        .animation(DS.motion(DS.select, reduce: reduceMotion), value: showBottomBar)
-                                }
                             }
-                            .animation(DS.motion(DS.select, reduce: reduceMotion), value: musicPlayer.shouldShowGlobalMiniBar)
-                            .animation(DS.motion(DS.select, reduce: reduceMotion), value: novelAudio.shouldShowGlobalMiniBar)
-                        }
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        if !useNativeLiquidTabBar && metrics.useRail && novelAudio.shouldShowGlobalMiniBar && !playerExpanded {
-                            NovelAudioMiniPlayerBar()
-                                .frame(maxWidth: 360)
-                                .padding(.trailing, 20)
-                                .padding(.bottom, 16)
-                                .transition(DS.transition(.move(edge: .bottom).combined(with: .opacity), reduce: reduceMotion))
-                        } else if !useNativeLiquidTabBar && metrics.useRail && musicPlayer.shouldShowGlobalMiniBar && !playerExpanded {
-                            MusicMiniPlayerBar(playerNS: musicPlayerNS)
-                                .frame(maxWidth: 560)
-                                .padding(.trailing, 20)
-                                .padding(.bottom, 14)
-                                .transition(DS.transition(.move(edge: .bottom).combined(with: .opacity), reduce: reduceMotion))
                         }
                     }
                     .compatOnChange(of: tab) { next in
@@ -236,19 +191,6 @@ struct RootTabView: View {
                         outgoingTab = previousTab
                         previousTab = next
                         mountedTabs.insert(next)
-                    }
-                    .compatOnChange(of: musicPlayer.showFullPlayer) { open in
-                        if open {
-                            musicDragProgress = 0
-                        } else {
-                            NotificationCenter.default.post(name: .stvDockDidExpand, object: nil)
-                        }
-                    }
-                    .compatOnChange(of: gate.showMusicTab) { on in
-                        if !on && tab == Self.musicTabId { tab = 0 }
-                    }
-                    .compatOnChange(of: gate.showNovelTab) { on in
-                        if !on && tab == Self.novelTabId { tab = 0 }
                     }
                     .compatOnChange(of: colorScheme) { _ in
                         StatusBarGate.shared.refreshAppearance()
@@ -264,67 +206,12 @@ struct RootTabView: View {
                         .animation(DS.motion(DS.select, reduce: reduceMotion), value: showRail)
                     }
                 }
-                .clipShape(UnclippedOrRoundedShape(radius: rootCorner))
-                .scaleEffect(rootScale)
-                .overlay {
-                    if rootDim > 0.001 {
-                        Color.black.opacity(rootDim)
-                            .ignoresSafeArea()
-                            .allowsHitTesting(false)
-                    }
-                }
-                .animation(DS.motion(DS.continuityExpand, reduce: reduceMotion), value: playerExpanded)
-
-                if playerExpanded {
-                    MusicNowPlayingView(
-                        playerNS: musicPlayerNS,
-                        interactiveDragProgress: $musicDragProgress,
-                        onDismiss: {
-                            withAnimation(DS.motion(DS.continuityExpand, reduce: reduceMotion)) {
-                                musicDragProgress = 1
-                                musicPlayer.showFullPlayer = false
-                            }
-                        }
-                    )
-                    .transition(.opacity)
-                    .zIndex(100)
-                }
             }
             .environment(\.layoutMetrics, metrics)
-            .animation(DS.motion(DS.continuityExpand, reduce: reduceMotion), value: playerExpanded)
             }
         }
         .onAppear {
             Router.handler = { r in paths[tab].append(r) }
-            #if DEBUG
-            if ProcessInfo.processInfo.environment["STV_TD_OPEN"] == "1" { Router.push(.tdlib) }
-            #endif
-        }
-        // Cold start: restore a saved TDLib login (no network login, nothing is sent).
-        .task { await TDLibService.shared.bootstrap() }
-        .fullScreenCover(isPresented: $novelAudio.showFullPlayer) {
-            if let session = novelAudio.session {
-                switch session {
-                case let .plugin(pluginID, book, chapters, shelfBook):
-                    PluginNovelAudioView(
-                        pluginID: pluginID,
-                        book: book,
-                        chapters: chapters,
-                        startIndex: novelAudio.chapterIndex,
-                        shelfBook: shelfBook,
-                        startPositionSec: novelAudio.elapsed
-                    )
-                case let .legado(source, book, chapters, shelfBook):
-                    NovelMediaPlayer(
-                        source: source,
-                        chapters: chapters,
-                        startIndex: novelAudio.chapterIndex,
-                        book: book,
-                        shelfBook: shelfBook,
-                        startPositionSec: novelAudio.elapsed
-                    )
-                }
-            }
         }
     }
 
@@ -366,7 +253,7 @@ struct RootTabView: View {
     #if compiler(>=6.2)
     @available(iOS 26.0, *)
     @ViewBuilder
-    private func nativeLiquidTabView(navItems: [TabItem], playerExpanded: Bool) -> some View {
+    private func nativeLiquidTabView(navItems: [TabItem]) -> some View {
         let selectionBinding = Binding<Int>(
             get: { tab },
             set: { next in
@@ -377,31 +264,22 @@ struct RootTabView: View {
                 }
             }
         )
-        let showNovelMini = novelAudio.shouldShowGlobalMiniBar && !playerExpanded
-        let showMusicMini = !showNovelMini && musicPlayer.shouldShowGlobalMiniBar && !playerExpanded
-        let hasAccessory = showNovelMini || showMusicMini
-
         let navOrderToken = navItems.map { String($0.id) }.joined(separator: ",")
 
         TabView(selection: selectionBinding) {
             ForEach(navItems) { item in
                 Tab(item.title, systemImage: item.symbol, value: item.id) {
-                    nativeTabStack(item.id, hasAccessory: hasAccessory, rebindToken: navOrderToken)
+                    nativeTabStack(item.id, rebindToken: navOrderToken)
                 }
             }
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(forceExpandDock ? .never : .onScrollDown)
-        .modifier(NativeLiquidTabAccessoryModifier(
-            isEnabled: hasAccessory,
-            showNovelMini: showNovelMini,
-            musicPlayerNS: musicPlayerNS
-        ))
     }
 
     @available(iOS 26.0, *)
     @ViewBuilder
-    private func nativeTabStack(_ idx: Int, hasAccessory: Bool, rebindToken: String) -> some View {
+    private func nativeTabStack(_ idx: Int, rebindToken: String) -> some View {
         let active = tab == idx
         Stack(
             path: $paths[idx],
@@ -423,7 +301,6 @@ struct RootTabView: View {
         }
         .environment(\.rootTabActive, active)
         .environment(\.usesNativeLiquidTabBar, true)
-        .environment(\.nativeTabBottomAccessoryActive, hasAccessory)
     }
 
     @available(iOS 26.0, *)
@@ -463,70 +340,6 @@ struct RootTabView: View {
                 .allowsHitTesting(active)
                 .accessibilityHidden(!active)
         }
-    }
-}
-
-#if compiler(>=6.2)
-@available(iOS 26.0, *)
-private struct NativeLiquidTabAccessoryModifier: ViewModifier {
-    let isEnabled: Bool
-    let showNovelMini: Bool
-    let musicPlayerNS: Namespace.ID
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(iOS 26.1, *) {
-            content.tabViewBottomAccessory(isEnabled: isEnabled) {
-                accessoryContent
-            }
-        } else if isEnabled {
-            content.tabViewBottomAccessory {
-                accessoryContent
-            }
-        } else {
-            content
-        }
-    }
-
-    @ViewBuilder
-    private var accessoryContent: some View {
-        TabAccessoryPlacementMonitor {
-            if showNovelMini {
-                NovelAudioMiniPlayerBar(embeddedInTabAccessory: true)
-            } else {
-                MusicMiniPlayerBar(playerNS: musicPlayerNS, embeddedInTabAccessory: true)
-            }
-        }
-    }
-}
-
-@available(iOS 26.0, *)
-private struct TabAccessoryPlacementMonitor<Content: View>: View {
-    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        content()
-            .compatOnChange(of: placement) { next in
-                if next == .expanded {
-                    NotificationCenter.default.post(name: .stvDockDidExpand, object: nil)
-                }
-            }
-    }
-}
-#endif
-
-private struct UnclippedOrRoundedShape: Shape {
-    var radius: CGFloat
-    var animatableData: CGFloat {
-        get { radius }
-        set { radius = newValue }
-    }
-    func path(in rect: CGRect) -> Path {
-        if radius > 0.5 {
-            return RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect)
-        }
-        return Path(rect.insetBy(dx: -10000, dy: -10000))
     }
 }
 
@@ -886,7 +699,7 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: item)
         }
 
-        /// Binds the active inner vertical `UIScrollView` on iOS 26+ so every root tab (Home, Category, Music, Novel, TVBox, Profile, Search)
+        /// Binds the active inner vertical `UIScrollView` on iOS 26+ so every root tab (Home, Manga, Category, TVBox, Profile, Search)
         /// reliably drives native `TabView.tabBarMinimizeBehavior(.onScrollDown)` even after sub-tab switches or pop transitions.
         func bindInnerVerticalScrollView(force: Bool = false) {
             guard #available(iOS 26.0, *), tabBarController != nil else { return }
@@ -931,7 +744,7 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
         }
 
         /// Finds the primary visible vertical `UIScrollView` inside the active root tab and scrolls it to top.
-        /// Works uniformly across all root tabs (Home paged sources, Category, Music, Novel, TVBox, Profile, Search)
+        /// Works uniformly across all root tabs (Home paged sources, Manga, Category, TVBox, Profile, Search)
         /// without triggering data reloads or interrupting media playback (#122).
         func scrollPrimaryContentToTop() {
             guard let rootView = navigationController?.topViewController?.view ?? parent?.view,

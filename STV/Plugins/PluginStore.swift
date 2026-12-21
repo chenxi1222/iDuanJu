@@ -109,21 +109,6 @@ final class PluginStore: ObservableObject {
     nonisolated static func comicSources() -> [MangaSourceID] {
         allSnapshot().filter { $0.enabled && $0.manifest.type == .comic }.map { MangaSourceID.plugin($0.id) }
     }
-    /// Enabled `type: "novel"` plugins (`capability` filters e.g. `accountBookshelf`).
-    nonisolated static func novelPlugins(capability: String? = nil) -> [InstalledPlugin] {
-        allSnapshot().filter { rec in
-            guard rec.enabled, rec.manifest.type == .novel else { return false }
-            guard let cap = capability else { return true }
-            return PluginRuntime.supportsCapability(rec.id, cap)
-        }
-    }
-    nonisolated static func musicPlugins(capability: String? = nil) -> [InstalledPlugin] {
-        allSnapshot().filter { rec in
-            guard rec.enabled, rec.manifest.type == .music else { return false }
-            guard let cap = capability else { return true }
-            return PluginRuntime.supportsCapability(rec.id, cap)
-        }
-    }
 
     private var indexURL: URL { PluginPaths.root.appendingPathComponent("index.json") }
     private let d = UserDefaults.standard
@@ -789,6 +774,11 @@ enum PluginInstaller {
     }
 
     static func validate(manifest m: PluginManifest, source: Data, origin: String) throws -> PendingInstall {
+        // Removed plugin kinds are refused up front, mirroring the TVBox subscription rejection:
+        // every import path (bundle / manifest URL / local file / update) funnels through here.
+        guard m.type.isInstallable else {
+            throw PluginError.install("不支持\(m.type.label)插件（type: \(m.type.rawValue)），请使用短剧 / 长视频 / 漫画 / 直播插件")
+        }
         let problems = m.problems()
         guard problems.isEmpty else { throw PluginError.invalidManifest(problems) }
         guard let text = String(data: source, encoding: .utf8) else { throw PluginError.install("脚本不是 UTF-8 文本") }
@@ -835,6 +825,7 @@ enum PluginInstaller {
             guard let d = try? Data(contentsOf: f),
                   let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let mo = o["manifest"],
                   let md = try? JSONSerialization.data(withJSONObject: mo), let m = try? PluginManifest.decode(md) else { return nil }
+            guard m.type.isInstallable else { return nil }
             return (f.deletingPathExtension().lastPathComponent, m, d)
         }
     }

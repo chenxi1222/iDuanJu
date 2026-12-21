@@ -20,7 +20,6 @@ extension DramaSource {
         case .youporn: YouPornProvider.mirrors
         case .redtube: RedTubeProvider.mirrors
         case .hqporner: HQPornerProvider.mirrors
-        case .telegram: [TGClient.defaultBase]
         case .huangguo: [HuangguoClient.videoBase]
         default: []
         }

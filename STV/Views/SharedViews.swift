@@ -90,27 +90,32 @@ enum Route: Hashable {
     case history
     case sources
     case licenses
-    case channels
-    case tgManage
-    case tgRules
-    case tgSearch(String?)
-    case tgChannel(String, Int?)
-    case downloads
-    case tdlib
     case mangaHome
-    case musicHome
-    case musicSettings
-    case musicArtist(MusicArtistRef)
-    case musicAlbum(MusicAlbumRef)
-    case musicChart(MusicChart)
-    case musicPlaylist(MusicPlaylist)
-    case musicDailyRec([MusicTrack])
     case manga(MangaItem)
     case mangaLibrary
-    case tdChat(Int64, String)
     case plugins
     case contentFilter
     case webdav
+}
+
+/// Global navigation helper so cards deep in a feed can push routes on the active stack.
+/// (Relocated here from the excluded Telegram feed; RootTabView installs the handler.)
+@MainActor enum Router {
+    static var handler: (Route) -> Void = { _ in }
+    static func push(_ r: Route) { handler(r) }
+}
+
+/// A list-row background that draws one slice of a rounded card (first / middle / last row).
+/// (Relocated here from the excluded novel sources UI; plugin lists still use it.)
+struct CardSlice: View {
+    var first: Bool
+    var last: Bool
+    var radius: CGFloat = 18
+    var body: some View {
+        CompatUnevenRoundedRectangle(topLeadingRadius: first ? radius : 0, bottomLeadingRadius: last ? radius : 0,
+                               bottomTrailingRadius: last ? radius : 0, topTrailingRadius: first ? radius : 0, style: .continuous)
+            .fill(STVTheme.card)
+    }
 }
 
 struct ZoomNamespaceKey: EnvironmentKey { static let defaultValue: Namespace.ID? = nil }
@@ -148,38 +153,9 @@ extension View {
                 case .history: LibraryListView(kind: .history)
                 case .sources: SourcesView()
                 case .licenses: LicensesView()
-                case .channels: ChannelFeedView()
-                case .tgManage: TGManageView()
-                case .tgRules: TGRulesView()
-                case .tgSearch(let c): TGSearchView(channel: c)
-                case .tgChannel(let u, let mid): TGChannelPreviewView(username: u, focusMsgId: mid)
-                case .downloads: DownloadsView()
-                case .tdlib: TDLibSettingsView()
                 case .mangaHome: MangaHomeView()
-                case .musicHome: MusicHomeView(isRootTab: false)
-                case .musicSettings: MusicSettingsView()
-                case .musicArtist(let ref): MusicArtistDetailView(ref: ref)
-                case .musicAlbum(let ref): MusicAlbumDetailView(ref: ref)
-                case .musicChart(let c):
-                    MusicTrackListView(title: c.name, subtitle: c.updatedLabel, sourceLabel: c.displaySourceLabel, tracks: c.tracks, canClone: true)
-                case .musicPlaylist(let p):
-                    MusicTrackListView(
-                        title: p.name,
-                        subtitle: p.subtitle,
-                        sourceLabel: p.pluginId.flatMap { PluginStore.snapshot($0)?.manifest.name } ?? p.source?.label ?? "本地歌单",
-                        tracks: p.tracks,
-                        canClone: p.isCloud,
-                        remoteSource: p.source,
-                        remotePlaylistId: p.remoteId,
-                        remotePluginId: p.pluginId,
-                        playlistId: p.id,
-                        isLocalPlaylist: !p.isCloud
-                    )
-                case .musicDailyRec(let list):
-                    MusicDailyRecView(initialTracks: list)
                 case .manga(let m): MangaDetailView(item: m)
                 case .mangaLibrary: MangaLibraryView()
-                case .tdChat(let id, let t): TDChatView(chatId: id, title: t)
                 case .plugins: PluginsView()
                 case .contentFilter: ContentFilterSettingsView()
                 case .webdav: WebDAVSyncView()

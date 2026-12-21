@@ -6,11 +6,11 @@ import UniformTypeIdentifiers
 ///
 /// Why not SwiftUI `.fileImporter`?
 /// 1. `.fileImporter` opens security-scoped URLs in-place (`asCopy: false`), which fails or blocks on external
-///    FileProviders (iCloud Drive / WeChat / Telegram) unless coordinated off the main thread.
+///    FileProviders (iCloud Drive / WeChat) unless coordinated off the main thread.
 /// 2. `.fileImporter` invokes its callback *before* the picker's dismissal animation finishes, so presenting a
 ///    follow-up `.sheet` (e.g. `PluginConsentSheet`) immediately gets dropped by UIKit ("Attempt to present while a
 ///    dismissal is in progress").
-/// 3. Presenting `.fileImporter` from inside or right after dismissing another `.sheet` (`NovelImportSheet`) silently
+/// 3. Presenting `.fileImporter` from inside or right after dismissing another `.sheet` silently
 ///    wedges SwiftUI's presentation bridge on iOS 17–26.
 @MainActor
 enum SystemFilePicker {

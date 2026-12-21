@@ -570,7 +570,7 @@ struct PluginWebView: UIViewRepresentable {
             "bilibili.com", "weibo.com", "alipay.com", "geetest.com", "captcha.gtimg.com"
         ]
         private static let oauthPrefixes = ["passport.", "login.", "oauth.", "sso.", "graph.", "open.", "xui.", "ssl."]
-        private static let appSchemes: Set<String> = ["weixin", "wtloginmqq", "mqq", "mqqapi", "qqmusic", "orpheus", "snssdk1128", "bilibili"]
+        private static let appSchemes: Set<String> = ["weixin", "wtloginmqq", "mqq", "mqqapi", "snssdk1128", "bilibili"]
 
         init(
             policy: DomainPolicy,
@@ -632,7 +632,6 @@ struct PluginWebView: UIViewRepresentable {
                 return scheme == "about" ? .allow : .cancel
             }
             guard let host = u.host else { return .allow }
-            if allowOAuthRedirects && MusicWebLoginGuard.shouldBlock(url: u) { return .cancel }
             if action.targetFrame?.isMainFrame == false { return .allow }
             if policy.allows(host) { return .allow }
             if PluginWebView.isChallengeHost(host) { return .allow }

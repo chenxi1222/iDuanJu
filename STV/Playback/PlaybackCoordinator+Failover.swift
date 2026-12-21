@@ -613,7 +613,7 @@ extension PlaybackCoordinator {
                     }
                 }
                 guard !Task.isCancelled, self.activation == token, let stream = self.chosen[target] else { return }
-                if stream.kind == .mp4Cenc || (stream.kind == .mp4Clear && !stream.url.hasPrefix("tdfile://") && !stream.url.hasPrefix("file://")) {
+                if stream.kind == .mp4Cenc || (stream.kind == .mp4Clear && !stream.url.hasPrefix("file://")) {
                     let vid = self.episodes[target].vid
                     if let local = try? await EpisodePlaybackLoader.playableFile(vid: vid, stream: stream, direct: self.prefersDirectSource) {
                         guard !Task.isCancelled, self.activation == token else { return }
@@ -1000,16 +1000,8 @@ extension PlaybackCoordinator {
                 if let f = EpisodePlaybackLoader.cachedFile(vid: ep.vid, stream: s) { return .file(f) }
                 if !bypass, let src = await self?.cencStream(s, index: i) { return src }
                 return .file(try await EpisodePlaybackLoader.playableFile(vid: ep.vid, stream: s, direct: self?.prefersDirectSource ?? false))
-            case .mp4Clear where s.url.hasPrefix("tdfile://"):
-                // TDLib video: plain progressive file from the loopback proxy, downloaded window by window.
-                guard let ref = TDFileRef(s.url) else { throw ProviderError.invalid(s.url) }
-                let source = try await TDLibService.shared.streamSource()
-                guard let src = await self?.tdStream(ref, source: source, budget: BufferSettings.budget(for: series.source), index: i) else {
-                    throw ProviderError.upstream("本地播放代理启动失败")
-                }
-                return src
             case .mp4Clear where s.url.hasPrefix("file://"):
-                // Downloaded (offline) Telegram video.
+                // Downloaded (offline) local video file.
                 guard let u = URL(string: s.url) else { throw ProviderError.upstream("文件地址无效") }
                 return .file(u)
             case .mp4Clear where bypass || Catalog.effectiveSource(for: series.source).pluginID != nil:
@@ -1123,14 +1115,6 @@ extension PlaybackCoordinator {
 
     /// Read-ahead for a streamed 红果 episode (a 1080p episode is roughly 5–40 MB).
     static let cencBudget = 64 * 1_048_576
-
-    func tdStream(_ ref: TDFileRef, source: TDFileStreamSource, budget: Int, index i: Int) -> Source? {
-        guard let proxied = LocalHLSProxy.shared.tdURL(ref, budget: budget, source: source),
-              let u = URL(string: proxied), let tok = LocalHLSProxy.token(of: proxied) else { return nil }
-        if let old = prefetchTokens[i], old != tok { LocalHLSProxy.shared.release(old) }
-        prefetchTokens[i] = tok
-        return .direct(u)
-    }
 
     func choose(_ s: HGStream, for i: Int, automatic: Bool = false) {
         guard chosen[i] != s else { return }

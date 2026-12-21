@@ -4,7 +4,7 @@ import MediaPlayer
 import Combine
 import UIKit
 
-/// Drives every player in the app (short drama, long video, TVBox 点播 / 直播, video books): one playback core at a time
+/// Drives every player in the app (short drama, long video, live): one playback core at a time
 /// (picked per media, the other one as fallback: see `PlayerEngineSettings.order`), per-episode prepared sources,
 /// automatic failover across cores / streams / lines, neighbour preloading, resume and local progress persistence.
 @MainActor
@@ -26,7 +26,7 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
         switch src {
         case .file(let u): item = AVPlayerItem(url: u)
         case .direct(let u):
-            let mp4 = u.path.hasSuffix(".mp4") || u.path.hasPrefix("/tg/")
+            let mp4 = u.path.hasSuffix(".mp4")
             item = AVPlayerItem(asset: AVURLAsset(url: u, options: mp4 ? mp4AssetOptions() : nil))
         case .remote(let u, let headers):
             var o: [String: Any] = headers.isEmpty ? [:] : ["AVURLAssetHTTPHeaderFieldsKey": headers]
@@ -49,7 +49,7 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
         if ProcessInfo.processInfo.environment["STV_NO_FALLBACK"] == "1" { return false }
         #endif
         guard case .direct(let u)? = src, u.host == "127.0.0.1", let stream else { return false }
-        return !stream.url.hasPrefix("tdfile://") && !stream.url.hasPrefix("file://") && LocalHLSProxy.token(of: stream.url) == nil
+        return !stream.url.hasPrefix("file://") && LocalHLSProxy.token(of: stream.url) == nil
     }
 
     /// True when the source points to a local loopback server (`127.0.0.1` / `localhost`).
@@ -429,7 +429,7 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
     }
 
     func publishNowPlaying() {
-        guard AppAudioArbiter.shared.canClearNowPlaying(for: .video), let i = readyIndex, episodes.indices.contains(i) else { return }
+        guard let i = readyIndex, episodes.indices.contains(i) else { return }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: isLive ? episodes[i].title : (detail?.title ?? series.title),
             MPMediaItemPropertyAlbumTitle: isLive ? series.source.label : (series.source.isLongVideo ? series.source.label : "第\(episodes[i].ep)集"),
@@ -446,10 +446,6 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
 
     func activateAudioSession() {
         Self.activeAudioOwners.insert(ObjectIdentifier(self))
-        AppAudioArbiter.shared.videoHooks = AppAudioArbiter.VideoHooks(pauseForMusicTakeover: { [weak self] in
-            self?.setPaused(true)
-        })
-        AppAudioArbiter.shared.claim(.video)
         guard !audioSessionActive else { return }
         do {
             let session = AVAudioSession.sharedInstance()
@@ -499,9 +495,7 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
             let c = MPRemoteCommandCenter.shared()
             [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand].forEach { $0.removeTarget(self) }
             sharedCommandsRegistered = false
-            if AppAudioArbiter.shared.canClearNowPlaying(for: .video) {
-                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-            }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         }
         if pip?.isPictureInPictureActive == true {
             pip?.stopPictureInPicture()
@@ -532,12 +526,9 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
         externalSubtitles.clear()
         externalSubtitlesDisabled = false
         LibraryStore.shared.flush()
-        let removedOwner = Self.activeAudioOwners.remove(ObjectIdentifier(self)) != nil
-        if removedOwner && Self.activeAudioOwners.isEmpty {
-            AppAudioArbiter.shared.release(.video)
-        }
+        _ = Self.activeAudioOwners.remove(ObjectIdentifier(self))
         if audioSessionActive {
-            if Self.activeAudioOwners.isEmpty && AppAudioArbiter.shared.activeOwner == .none {
+            if Self.activeAudioOwners.isEmpty {
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             }
             audioSessionActive = false

@@ -2,10 +2,15 @@ import Foundation
 
 /// `AppBackup` 为 WebDAV 三方合并提供的恢复辅助：删除合并结果里没有的本机条目、按 id 更新列表、归档容错解码。
 extension AppBackup {
-    private static let musicField = "music"
-    private static let musicTrackListFields = ["favorites", "recents"]
-    private static let musicPlaylistsField = "playlists"
-    private static let playlistTracksField = "tracks"
+    /// 已移除功能在旧备份 `portable` 中的字段：恢复时直接丢弃。
+    private static let removedPortableFields: Set<String> = [
+        "tgChannels", "novelBooks", "novelProgress", "novelMeta",
+        "legadoReplaceRulesJson", "legadoAuth", "music"
+    ]
+    /// 已移除功能在旧备份 `portable.homePrefs` 中的字段。
+    private static let removedHomePrefsFields: Set<String> = [
+        "showChannelsTab", "showNovelTab", "showMusicTab", "showTVBoxTab", "adultChannels"
+    ]
 
     // MARK: 删除合并结果里没有的条目
 
@@ -23,10 +28,7 @@ extension AppBackup {
         guard !removals.isEmpty else { return }
         for key in removals.defaultsKeys { UserDefaults.standard.removeObject(forKey: key) }
         filterStored(key: PluginStore.subsKey, removing: removals.ids(in: SyncArchiveDoc.CollectionName.pluginSubscriptions), id: \PluginSubscription.url)
-        filterStored(key: "stv.tg.channels", removing: removals.ids(in: SyncArchiveDoc.CollectionName.tgChannels), id: \TGChannel.id)
         filterStored(key: "stv.home.folders", removing: removals.ids(in: SyncArchiveDoc.CollectionName.homeFolders), id: \HomeFolder.id)
-        let legadoIDs = removals.ids(in: SyncArchiveDoc.CollectionName.legadoSources)
-        if !legadoIDs.isEmpty { LegadoSourceStore.shared.remove(legadoIDs) }
     }
 
     private static func filterStored<T: Codable>(key: String, removing ids: Set<String>, id: (T) -> String) {
@@ -58,30 +60,19 @@ extension AppBackup {
 
     // MARK: 容错解码
 
-    /// 丢弃 `portable` 中无法解码的字段；音乐段先逐条过滤收藏、最近播放与歌单曲目，仍失败再整段丢弃。
+    /// 丢弃 `portable` 中已移除功能的字段与无法解码的字段，其余原样保留。
     nonisolated static func sanitizedPortable(_ portable: [String: Any]) -> [String: Any] {
         var out: [String: Any] = [:]
-        for (key, value) in portable {
-            let candidate: Any? = key == musicField ? sanitizedMusic(value) : value
-            guard let candidate, decodes(PortableData.self, [key: candidate]) else { continue }
+        for (key, value) in portable where !removedPortableFields.contains(key) {
+            var candidate = value
+            if key == "homePrefs", var prefs = value as? [String: Any] {
+                for field in removedHomePrefsFields { prefs.removeValue(forKey: field) }
+                candidate = prefs
+            }
+            guard decodes(PortableData.self, [key: candidate]) else { continue }
             out[key] = candidate
         }
         return out
-    }
-
-    private nonisolated static func sanitizedMusic(_ value: Any) -> Any? {
-        guard var music = value as? [String: Any] else { return nil }
-        for field in musicTrackListFields {
-            music[field] = (music[field] as? [Any])?.filter { decodes(PortableData.MusicTrackItem.self, $0) }
-        }
-        music[musicPlaylistsField] = (music[musicPlaylistsField] as? [Any])?.compactMap(sanitizedPlaylist)
-        return music
-    }
-
-    private nonisolated static func sanitizedPlaylist(_ value: Any) -> Any? {
-        guard var playlist = value as? [String: Any] else { return nil }
-        playlist[playlistTracksField] = (playlist[playlistTracksField] as? [Any])?.filter { decodes(PortableData.MusicTrackItem.self, $0) }
-        return decodes(PortableData.MusicPlaylistItem.self, playlist) ? playlist : nil
     }
 
     private nonisolated static func decodes<T: Decodable>(_ type: T.Type, _ value: Any) -> Bool {

@@ -684,7 +684,7 @@ private final class YMCoverCache {
                 }
                 var req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 15)
                 req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-                guard let (data, resp) = try? await MusicDirectNet.session.data(for: req),
+                guard let (data, resp) = try? await URLSession.shared.data(for: req),
                       let http = resp as? HTTPURLResponse,
                       (200...299).contains(http.statusCode),
                       let img = UIImage(data: data)

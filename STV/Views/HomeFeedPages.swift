@@ -363,8 +363,8 @@ struct HomePageSlot: View {
     }
 }
 
-/// Built only when the pager reaches it: 频道 / 漫画 / 小说 load their stores from disk on first use, and constructing those
-/// views together with the header used to do all of that at launch.
+/// Built only when the pager reaches it: 漫画 loads its store from disk on first use, and constructing it
+/// together with the header used to do that at launch.
 struct HomePage: View {
     let source: HomeSource
     let isPrimary: Bool
@@ -372,9 +372,8 @@ struct HomePage: View {
     var body: some View {
         switch source {
         case .discoverEmpty: HomePluginsEmptyPage()
-        case .channels: ChannelFeedView(embedded: true)
+        case .channels, .novel: EmptyView()
         case .manga: MangaHomeView(embedded: true)
-        case .novel: NovelHomeView(embedded: true)
         default: HomeFeedPage(source: source, isPrimary: isPrimary, tab: $tab)
         }
     }
@@ -388,7 +387,7 @@ struct HomePluginsEmptyPage: View {
                 DSEmptyState(
                     "暂未安装片源插件",
                     systemImage: "puzzlepiece.extension",
-                    message: "App 保持纯净，不内置第三方片源与插件。你可以导入外部 .idjplugin 插件包、添加订阅，或向右滑动使用频道、漫画与小说。"
+                    message: "App 保持纯净，不内置第三方片源与插件。你可以导入外部 .idjplugin 插件包、添加订阅，或向右滑动使用漫画。"
                 )
                 NavigationLink(value: Route.plugins) {
                     PillButtonLabel(title: "前往安装插件")

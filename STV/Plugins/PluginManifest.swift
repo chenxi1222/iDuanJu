@@ -4,14 +4,17 @@ import CryptoKit
 /// idj1 plugin manifest (see docs/plugins/SPEC_ZH.md). Only the idj1 format is accepted — there is no
 /// FongMi/CatVod compatibility mode.
 enum PluginType: String, Codable, CaseIterable, Hashable {
+    /// `music` / `novel` raw values stay decodable so old installed-plugin records still load;
+    /// importing such plugins is rejected in `PluginInstaller.validate` (like TVBox configs).
     case video, shortdrama, comic, live, music, novel
+    var isInstallable: Bool { self != .music && self != .novel }
     var label: String { switch self { case .video: "长视频"; case .shortdrama: "短剧"; case .comic: "漫画"; case .live: "直播"; case .music: "音乐"; case .novel: "小说" } }
     var requiredCapabilities: [String] {
         switch self {
         case .video, .shortdrama: ["detail", "play"]
         case .comic: ["detail", "pages"]
-        case .live, .music: ["play"]
-        case .novel: ["detail", "chapters", "content"]
+        case .live: ["play"]
+        case .music, .novel: []
         }
     }
 }

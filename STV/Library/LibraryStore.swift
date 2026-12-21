@@ -129,7 +129,7 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    /// Records from another store (TVBox v1 history): never replaces what is already known.
+    /// Records from another store (legacy imported history): never replaces what is already known.
     func merge(_ list: [WatchProgress]) {
         let new = list.filter { progress(for: $0.series) == nil }
         guard !new.isEmpty else { return }
@@ -437,12 +437,15 @@ final class LibraryStore: ObservableObject {
         return String(data: d, encoding: .utf8)
     }
 
+    /// Legacy Telegram source value, kept decodable so old history/favorites round-trip via `tg:` sids.
+    private nonisolated static let legacyTelegramSource = DramaSource(rawValue: "telegram")!
+
     nonisolated static func portableSid(for series: HGSeries) -> String {
         let src = series.source
         if src == .hongguo { return series.seriesId }
         if let p = src.pluginID { return "plugin:\(p):\(encodeBase64URL(series.seriesId))" }
         if src == .huangguo { return "huangguo:\(series.seriesId.replacingOccurrences(of: "/", with: "~"))" }
-        if src == .telegram {
+        if src == legacyTelegramSource {
             let slashParts = series.seriesId.split(separator: "/").map(String.init)
             if slashParts.count == 3, Int(slashParts[1]) != nil, Int(slashParts[2]) != nil {
                 return "tg:\(slashParts[0]):\(slashParts[1]):\(slashParts[2])"
@@ -498,9 +501,9 @@ final class LibraryStore: ObservableObject {
             let rest = String(sid.dropFirst(3))
             let colonParts = rest.split(separator: ":").map(String.init)
             if colonParts.count == 3, Int(colonParts[1]) != nil, Int(colonParts[2]) != nil {
-                return (.telegram, "\(colonParts[0])/\(colonParts[1])/\(colonParts[2])")
+                return (legacyTelegramSource, "\(colonParts[0])/\(colonParts[1])/\(colonParts[2])")
             }
-            return (.telegram, rest)
+            return (legacyTelegramSource, rest)
         }
         return (.hongguo, sid)
     }

@@ -123,7 +123,7 @@ enum STVTheme {
     static let accent = adaptive(light: (0.310, 0.420, 0.000), dark: (0.784, 0.961, 0.259))
     static let accentWarm = adaptive(light: (0.835, 0.522, 0.078), dark: (0.949, 0.710, 0.361))
 
-    // MARK: Unified editorial tokens (shared with Yimeng Music palette — crisp obsidian/cream + acid lime/olive)
+    // MARK: Unified editorial tokens (shared with Yimeng palette — crisp obsidian/cream + acid lime/olive)
     /// Third-level text: dimension labels, hints, timestamps.
     static let tertiary = rgba(light: (100, 102, 110, 0.68), dark: (154, 156, 166, 0.64))
     /// Unselected control ground (chips, segmented track, round buttons).

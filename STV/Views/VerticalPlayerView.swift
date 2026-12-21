@@ -362,7 +362,6 @@ struct PlayerScreen: View {
             [.primary("好") { co.pipError = nil }]
         }
         .onAppear {
-            MusicPlayerEngine.shared.enterImmersive("video")
             StatusBarGate.shared.acquire(
                 owner: statusBarOwner,
                 hidden: landscape || !controlsVisible || panel == .danmaku,
@@ -386,7 +385,6 @@ struct PlayerScreen: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
-            MusicPlayerEngine.shared.leaveImmersive("video")
             StatusBarGate.shared.release(owner: statusBarOwner, animated: true)
             co.teardown()
             adjuster.restoreBrightness()
@@ -707,7 +705,7 @@ struct PlayerScreen: View {
         if suppliedDetail == nil {
             layer.accessibilityIdentifier("player.video").accessibilityValue(fillScreen ? "fill" : "fit")
         } else {
-            layer.accessibilityIdentifier("novel.media.status").modifier(PlayerClockValue(clock: co.clock))
+            layer.accessibilityIdentifier("player.media.status").modifier(PlayerClockValue(clock: co.clock))
         }
     }
 

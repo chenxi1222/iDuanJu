@@ -199,13 +199,8 @@ actor CoverStore {
         #if DEBUG
         if url.hasPrefix("fixture://"), let art = CoverFixture.art(url) { return art }
         #endif
-        if url.hasPrefix("tdfile://") {
-            // Telegram media read through TDLib (restricted / private channels): downloadFile → local path.
-            let local = try await TDLibService.shared.file(url)
-            return try await Self.offMain { try Self.decode(file: local, px: px, maxWidth: maxWidth) }
-        }
         if url.hasPrefix("file://"), let u = URL(string: url) {
-            // Downloaded Telegram photos / offline manga pages / imported book covers.
+            // Offline manga pages and other downloaded local covers.
             return try await Self.offMain { try Self.decode(file: u, px: px, maxWidth: maxWidth) }
         }
         let disk = Self.diskFile(url)

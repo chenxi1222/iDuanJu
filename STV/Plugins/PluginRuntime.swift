@@ -424,13 +424,9 @@ final class PluginInstance: @unchecked Sendable {
                 exported = Set([
                     "init", "home", "category", "search", "detail", "play", "pages", "danmaku",
                     "filterPanel", "peopleRank", "person", "suggestions",
-                    "charts", "playlists", "searchPlaylists", "playlistDetail", "daily", "fm", "lyrics", "artist", "album", "accountPlaylists",
                     "authQrStart", "authQrPoll",
                     "accountProfile", "accountLogout", "accountHistory", "accountReportProgress",
                     "accountFavorites", "accountSetFavorite",
-                    // type: "novel" (SPEC_ZH §6.6)
-                    "chapters", "content", "contentBatch", "reviews", "paragraphComments", "audioPlay",
-                    "accountBookshelf", "accountSetBookshelf", "accountReportNovelProgress",
                 ].filter { idj_has(b, $0) != 0 })
             } else {
                 failure = err.map { PluginError.runtime(json: String(cString: $0)) } ?? .runtime(code: "E_INTERNAL", message: "QuickJS 初始化失败")

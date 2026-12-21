@@ -177,19 +177,6 @@ extension PlaybackCoordinator {
         guard let i = readyIndex, let tok = prefetchTokens[i] else { return }
         guard force || Date().timeIntervalSince(lastPrefetchPoll) > 1 else { return }
         lastPrefetchPoll = Date()
-        if let td = LocalHLSProxy.shared.tdSession(tok) {
-            // TDLib stream: seek moves the download window; the buffer layer = bytes TDLib has from here on.
-            let d = duration, frac = d > 0 ? t / d : 0
-            Task { [weak self] in
-                if force { await td.seek(fraction: frac) }
-                guard let b = await td.buffered(from: frac), d > 0 else { return }
-                await MainActor.run {
-                    guard let self, self.readyIndex == i, self.prefetchTokens[i] == tok else { return }
-                    self.setPrebuffer(bytes: b.bytes, until: min(d, b.until * d), lowStorage: false)
-                }
-            }
-            return
-        }
         // MP4 units are chunk indices; map playback time to a chunk by fraction of the duration.
         let pos: Double
         if chosen[i]?.kind.isProgressiveMP4 == true, duration > 0, let st = LocalHLSProxy.shared.status(tok), st.total >= 0 {

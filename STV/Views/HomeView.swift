@@ -1,7 +1,7 @@
 import Combine
 import SwiftUI
 
-/// 发现页：玻璃搜索栏/筛选 + 来源分类条浮在内容上，下方按来源横滑翻页（红果 / 黄果 / AI剧 / 已开启的长视频站 / 频道 / 漫画 / 小说），
+/// 发现页：玻璃搜索栏/筛选 + 来源分类条浮在内容上，下方按来源横滑翻页（红果 / 黄果 / AI剧 / 已开启的长视频站 / 漫画），
 /// 分类条联动（选中项自动滚到居中、指示条跟随）。每页：二级榜单选择 → 竖海报 hero → 真实榜单分段。
 /// 横滑冲突：hero 轮播区域内的横滑归轮播；其它区域横滑翻来源页；首页是根页面，没有系统侧滑返回。
 struct HomeView: View {
@@ -30,7 +30,6 @@ struct HomeView: View {
     @State private var headerSpan: VSpan?
     @State private var safeSpan: VSpan?
     @State private var showChannels = false
-    @State private var novelSearching = false
     @State private var reorderingSources = false
     @State private var draggingSourceRow = false
     @State private var channelQuery = ""
@@ -65,9 +64,7 @@ struct HomeView: View {
         if let s = DramaSource(rawValue: e), s.isLongVideo { src = .site(s) }
         if e == "huangguo" { src = .huangguo }
         if e == "ai" { src = .ai }
-        if e == "channels" { src = .channels }
         if e == "manga" { src = .manga }
-        if e == "novel" { src = .novel }
         #endif
         _source = State(initialValue: src)
         _scrollSourceKey = State(initialValue: src.key)
@@ -255,7 +252,6 @@ struct HomeView: View {
             }
         }
         .dsToast($homeToast, icon: "checkmark.circle.fill")
-        .fullScreenCover(isPresented: $novelSearching) { NovelSearchView() }
         .sheet(isPresented: $showOnboarding, onDismiss: { onboardingDone = true }) { onboardingSheet }
         .compatOnChange(of: sourceRevisionToken) { _ in refreshSources() }
         .compatOnChange(of: source) { next in
@@ -274,11 +270,6 @@ struct HomeView: View {
             if let f = gate.folderContaining(next.key) {
                 gate.setFolderLastActive(f.id, sourceKey: next.key)
             }
-        }
-        .task {
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            await NovelStore.prewarm()
-            await LegadoSourceStore.prewarm()
         }
         .onAppear {
             configureScrollSink()
@@ -371,14 +362,7 @@ struct HomeView: View {
                 }
             } else {
                 HStack(spacing: 10) {
-                    if source == .novel {
-                        Button { novelSearching = true } label: {
-                            DSSearchBarLabel(placeholder: "搜索书名或作者")
-                                .padding(.horizontal, 14).frame(height: 42).contentShape(Capsule())
-                                .ymControlSurface(Capsule(style: .continuous), floating: true)
-                        }
-                        .buttonStyle(GlassPress()).accessibilityLabel("搜书").accessibilityIdentifier("home.search")
-                    } else if let activeFolderEntry {
+                    if let activeFolderEntry {
                         NavigationLink(value: Route.searchInFolder(activeFolderEntry.folder.id)) {
                             DSSearchBarLabel(placeholder: "在「\(activeFolderEntry.folder.name)」\(activeFolderEntry.members.count) 个片源中搜索")
                                 .padding(.horizontal, 14).frame(height: 42).contentShape(Capsule())
@@ -663,24 +647,12 @@ struct HomeView: View {
         Divider()
 
         switch item {
-        case .channels:
-            Button(role: .destructive) {
-                gate.setShowChannelsTab(false)
-                refreshSources()
-                homeToast = "已关闭「频道」入口（可在频道管理重开）"
-            } label: { Label("关闭「频道」模块入口", systemImage: "pause.circle") }
         case .manga:
             Button(role: .destructive) {
                 gate.setShowMangaTab(false)
                 refreshSources()
                 homeToast = "已关闭「漫画」入口（收藏与插件保留）"
             } label: { Label("关闭「漫画」模块入口", systemImage: "pause.circle") }
-        case .novel:
-            Button(role: .destructive) {
-                gate.setShowNovelTab(false)
-                refreshSources()
-                homeToast = "已关闭「小说」入口（书架与书源保留）"
-            } label: { Label("关闭「小说」模块入口", systemImage: "pause.circle") }
         case .site(let ds):
             Button(role: .destructive) {
                 gate.set(ds, on: false)
@@ -839,10 +811,7 @@ struct HomeView: View {
         let activeBuckets = HomeChannelBucket.allCases.filter { !(grouped[$0] ?? []).isEmpty }
         let autoExpand = !q.isEmpty || channelFilter != "全部"
         let anyCollapsed = activeBuckets.contains { !expandedChannelBuckets.contains($0.rawValue) }
-        let enabledFeatureCount = [
-            gate.showChannelsTab, gate.showMangaTab, gate.showNovelTab,
-            gate.showMusicTab,
-        ].filter { $0 }.count
+        let enabledFeatureCount = [gate.showMangaTab].filter { $0 }.count
         let multiSubBuiltins = visibleItems.filter { $0.subs.count > 1 && matches($0) }
 
         return DSSheet("频道管理", subtitle: "首页显示 \(visibleItems.count) 个 · 已收起 \(hiddenItems.count) 个（搜索均可用）") {
@@ -981,7 +950,7 @@ struct HomeView: View {
                             }
 
                             if gate.homeFolders.isEmpty {
-                                Text("在首页长按任意片源标签，或点击右上角「新建文件夹」，即可像 Telegram 一样把片源归入顶栏分组。")
+                                Text("在首页长按任意片源标签，或点击右上角「新建文件夹」，即可把片源归入顶栏分组。")
                                     .font(.system(size: 12))
                                     .foregroundStyle(STVTheme.tertiary)
                             } else {
@@ -1224,7 +1193,7 @@ struct HomeView: View {
                                     Text("功能频道与导航开关")
                                         .font(.system(size: 15, weight: .bold))
                                         .foregroundStyle(STVTheme.text)
-                                    Text("\(enabledFeatureCount)/4")
+                                    Text("\(enabledFeatureCount)/1")
                                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                                         .foregroundStyle(STVTheme.secondary)
                                         .padding(.horizontal, 7).padding(.vertical, 2)
@@ -1408,9 +1377,9 @@ struct HomeView: View {
     private var onboardingSheet: some View {
         let features: [(icon: String, title: String, detail: String)] = [
             ("puzzlepiece.extension", "零内置纯净空壳", "不内置任何第三方源，支持导入 .idjplugin 沙箱插件与订阅链接。"),
-            ("arrow.triangle.2.circlepath", "与 PC / 手机 100% 备份互通", "支持导出或导入 .idjbackup 备份与 WebDAV 双向同步，一键迁移片源、观看进度与音乐库。"),
+            ("arrow.triangle.2.circlepath", "与 PC / 手机 100% 备份互通", "支持导出或导入 .idjbackup 备份与 WebDAV 双向同步，一键迁移片源、观看进度与收藏。"),
             ("line.3.horizontal", "顶部频道拖动排序与收起", "点击首页右上角「频道」，按住右侧 ≡ 即可直接拖动顺序或隐藏不常用片源。"),
-            ("slider.horizontal.3", "全局播放偏好与影音体验", "可在设置中固定默认倍速与弹幕外观，同时畅享漫画、小说与译梦聚合音乐。"),
+            ("slider.horizontal.3", "全局播放偏好与影音体验", "可在设置中固定默认倍速与弹幕外观，同时畅享漫画。"),
         ]
         return VStack(spacing: 0) {
             HStack {

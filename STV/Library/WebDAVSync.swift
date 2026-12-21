@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 /// WebDAV multi-device sync for watch progress, favorites, installed plugins (including scripts/settings/cookies),
-/// subscriptions, MacCMS sites, TVBox configs, source ordering, Legado book sources, novels & manga.
+/// subscriptions, source ordering & manga.
 ///
 /// Built on top of `AppBackup`'s lossless smart-merge archive (`sync.idjbackup`), so two-way sync merges
 /// newest episode timestamps & unions collections across iPhone / iPad without clobbering offline edits.
@@ -142,11 +142,7 @@ final class WebDAVSync: ObservableObject {
         let plugins = PluginStore.shared.plugins.count
         let history = LibraryStore.shared.progress.count
         let favs = LibraryStore.shared.allFavorites.count
-        let books = NovelStore.shared.books.count
-        let mf = MusicFreePluginStore.shared.plugins.count
-        let bookPart = books > 0 ? " · 小说 \(books)" : ""
-        let mfPart = mf > 0 ? " · 音源 \(mf)" : ""
-        let msg = (mergedRemote ? "双向合并完成" : "首次上传完成") + " · 插件 \(plugins) · 进度 \(history) · 收藏 \(favs)\(bookPart)\(mfPart)"
+        let msg = (mergedRemote ? "双向合并完成" : "首次上传完成") + " · 插件 \(plugins) · 进度 \(history) · 收藏 \(favs)"
         recordStatus(msg, stampDate: true)
         return msg
     }

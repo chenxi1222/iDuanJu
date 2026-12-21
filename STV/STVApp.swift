@@ -99,8 +99,6 @@ enum DebugRoute {
     case site(DramaSource, String, play: Bool), board(DramaSource, String), sources, licenses, siteLog, plugins, history
     /// `fxplay:/abs/file.mp4` — player on a local test stream (UI tests for orientation / progress bar).
     case fixturePlay(String)
-    /// `tgplay:<channel>/<msgId>/<mediaIndex>` — a public channel video (t.me/s) straight in the player.
-    case tgPlay(String)
     #if DEBUG
     nonisolated(unsafe) private static var seededWatch = false
     #endif
@@ -146,7 +144,6 @@ enum DebugRoute {
                 return .fixturePlay(local.path)
             }
             return .fixturePlay(arg)
-        case "tgplay": return .tgPlay(arg)
         case "site", "siteplay", "board":
             let a = arg.split(separator: ":", maxSplits: 1).map(String.init)
             guard a.count == 2, let s = DramaSource(rawValue: a[0]) else { return nil }
@@ -185,12 +182,10 @@ struct DebugRouteHost: View {
         case .siteLog: NavigationStack { SiteLogView().routes() }
         case .fixturePlay(let path):
             NavigationStack {
-                VerticalPlayerView(series: HGSeries(source: .telegram, seriesId: "fixture/1/0", title: ProcessInfo.processInfo.environment["STV_FX_TITLE"] ?? "本地彩条测试 · 非真实片源", cover: "",
+                VerticalPlayerView(series: HGSeries(source: DramaSource(rawValue: "telegram")!, seriesId: "fixture/1/0", title: ProcessInfo.processInfo.environment["STV_FX_TITLE"] ?? "本地彩条测试 · 非真实片源", cover: "",
                                                     duration: 60, onlineTime: 1_586_390_400, orientation: "landscape", page: URL(fileURLWithPath: path).absoluteString),
                                    startIndex: Int(ProcessInfo.processInfo.environment["STV_FX_START"] ?? "") ?? 0).routes()
             }
-        case .tgPlay(let ref):
-            NavigationStack { TGPlayRouteHost(ref: ref).routes() }
         case .site(let s, let id, let play):
             let series = HGSeries(source: s, seriesId: id, title: id.uppercased(), cover: "", orientation: "landscape")
             NavigationStack {
@@ -209,29 +204,6 @@ enum DebugScroll {
     static var anchor: UnitPoint {
         guard let v = Double(ProcessInfo.processInfo.environment["STV_SCROLL"] ?? "") else { return .top }
         return UnitPoint(x: 0.5, y: v)
-    }
-}
-
-/// Loads one public post (t.me/s) and opens its video in the player — used to reproduce TG playback.
-struct TGPlayRouteHost: View {
-    let ref: String
-    @State private var series: HGSeries?
-    @State private var error = ""
-    var body: some View {
-        Group {
-            if let series { VerticalPlayerView(series: series, startIndex: 0) }
-            else { Text(error.isEmpty ? "加载帖子…" : error).foregroundStyle(.white) }
-        }
-        .task {
-            let p = ref.split(separator: "/").map(String.init)
-            guard p.count >= 2, let id = Int(p[1]) else { error = "bad ref"; return }
-            let i = p.count > 2 ? Int(p[2]) ?? 0 : 0
-            do {
-                guard let post = try await TGClient.shared.post(p[0], id), let s = TGVideoProvider.series(post, media: i, channel: nil) else { error = "帖子无视频"; return }
-                NSLog("%@", "[STV] tgplay \(ref) page=\(s.page?.prefix(60) ?? "-")")
-                series = s
-            } catch { self.error = error.localizedDescription }
-        }
     }
 }
 
@@ -260,7 +232,7 @@ private struct NativeDetailEvidence: View {
         return d
     }
     private var series: HGSeries {
-        lines ? HGSeries(source: .telegram, seriesId: "ui-detail", title: seed.title, cover: seed.cover, episodeCount: 48, orientation: "portrait")
+        lines ? HGSeries(source: DramaSource(rawValue: "telegram")!, seriesId: "ui-detail", title: seed.title, cover: seed.cover, episodeCount: 48, orientation: "portrait")
             : HGSeries(seriesId: "ui-detail", title: seed.title, cover: seed.cover, episodeCount: 48)
     }
     var body: some View {

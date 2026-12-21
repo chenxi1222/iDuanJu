@@ -57,7 +57,7 @@ struct HomeChannelBar<T: Hashable>: View {
     }
 }
 
-/// Mixed Top-Bar supporting both standalone tabs and Telegram-style Folder tabs + long-press context menus.
+/// Mixed Top-Bar supporting both standalone tabs and Folder tabs + long-press context menus.
 struct HomeTopChannelBar<SourceMenu: View, FolderMenu: View>: View {
     let entries: [HomeTopEntry]
     let activeSource: HomeSource

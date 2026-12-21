@@ -47,8 +47,10 @@ extension SyncArchiveDoc {
         var out = remote
         out.defaultsPlistBase64 = mergedDefaultsPlist(sides)
         out.portable = mergedPortable(sides)
-        out.tvboxFiles = mergedTVBoxFiles(sides)
-        out.legadoSourcesBase64 = mergedLegado(sides)
+        // 已移除功能的旧段不随合并结果写回云端。
+        out.tvboxFiles = [:]
+        out.novelFiles = [:]
+        out.legadoSourcesBase64 = nil
         restrictPluginFiles(sides, archive: &out)
         return out
     }
@@ -77,8 +79,6 @@ extension SyncArchiveDoc {
         portable.cmsSites = typedList(CollectionName.cmsSites, sides, orders: [remote?.cmsSites?.map(\.key), local?.cmsSites?.map(\.key)])
         portable.pluginSubscriptions = typedList(CollectionName.pluginSubscriptions, sides,
                                                  orders: [remote?.pluginSubscriptions?.map(\.url), local?.pluginSubscriptions?.map(\.url)])
-        portable.tgChannels = typedList(CollectionName.tgChannels, sides,
-                                        orders: [remote?.tgChannels?.map { $0.username.lowercased() }, local?.tgChannels?.map { $0.username.lowercased() }])
         portable.pluginBundles = mergedBundles(sides)
         portable.homePrefs = mergedHomePrefs(sides) ?? portable.homePrefs
         applyScalars(sides.merged.groups[GroupName.portable]?.values ?? [:], to: &portable)
@@ -113,52 +113,6 @@ extension SyncArchiveDoc {
     private static func applyScalars(_ values: [String: SyncValue], to portable: inout AppBackup.PortableData) {
         portable.adultUnlocked = boolValue(values["adultUnlocked"])
         portable.adStripEnabled = boolValue(values["adStripEnabled"])
-        guard let prefer = boolValue(values[preferLXField]) else {
-            portable.music?.preferLXSource = nil
-            return
-        }
-        if portable.music == nil { portable.music = AppBackup.PortableData.MusicData() }
-        portable.music?.preferLXSource = prefer
-    }
-
-    // MARK: TVBox
-
-    private static func mergedTVBoxFiles(_ sides: Sides) -> [String: String] {
-        // 配置附件只补本机没有的文件，不覆盖本机已有的。
-        var files = sides.remote.tvboxFiles.filter { $0.key != tvboxStateFile && sides.local.tvboxFiles[$0.key] == nil }
-        let localState = tvboxState(sides.local)
-        let remoteState = tvboxState(sides.remote)
-        guard var state = localState ?? remoteState else { return files }
-        let values = sides.merged.groups[GroupName.tvbox]?.values ?? [:]
-        for field in tvboxGroupFields { state[field] = values[field]?.foundationValue }
-        state[tvboxReposField] = orderedRecords(CollectionName.tvboxRepos, sides, field: tvboxReposField, states: [remoteState, localState])
-        state[tvboxDepotsField] = orderedRecords(CollectionName.tvboxDepots, sides, field: tvboxDepotsField, states: [remoteState, localState])
-        if let data = try? JSONSerialization.data(withJSONObject: state) {
-            files[tvboxStateFile] = data.base64EncodedString()
-        }
-        return files
-    }
-
-    private static func orderedRecords(_ name: String, _ sides: Sides, field: String, states: [[String: Any]?]) -> [Any] {
-        let items = sides.merged.collections[name] ?? [:]
-        let orders = states.map { state in
-            (state?[field] as? [Any])?.compactMap { SyncValue(foundation: $0).objectValue?["id"]?.stringValue }
-        }
-        return orderedIDs(items, orders: orders).compactMap { items[$0].map { SyncValue.object($0).foundationValue } }
-    }
-
-    // MARK: Legado 书源
-
-    private static func mergedLegado(_ sides: Sides) -> String? {
-        let remoteList = legadoSources(sides.remote)
-        let localList = legadoSources(sides.local)
-        guard remoteList != nil || localList != nil else { return sides.remote.legadoSourcesBase64 }
-        let items = sides.merged.collections[CollectionName.legadoSources] ?? [:]
-        let orders = [remoteList, localList].map { list in
-            list?.compactMap { SyncValue(foundation: $0).objectValue.flatMap { itemID($0, idFields: legadoIDFields) } }
-        }
-        let rows = orderedIDs(items, orders: orders).compactMap { items[$0].map { SyncValue.object($0).foundationValue } }
-        return (try? JSONSerialization.data(withJSONObject: rows))?.base64EncodedString()
     }
 
     // MARK: 插件目录

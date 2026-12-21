@@ -76,9 +76,6 @@ struct ProfileView: View {
                 if let p = PluginAccountManager.shared.profile(for: t.id) {
                     message = "已登录：\(p.nickname)"
                 }
-                if PluginStore.snapshot(t.id)?.manifest.type == .music {
-                    Task { _ = await MusicStore.shared.syncCloudPlaylists() }
-                }
             }
         }
         .sheet(isPresented: $showUpdateMirror) {
@@ -127,7 +124,7 @@ struct ProfileView: View {
             DSRow(
                 backupBusy == "export" ? "正在打包备份…" : "导出全量备份",
                 icon: "square.and.arrow.up",
-                subtitle: "插件、片源、观看历史、收藏、书源与小说"
+                subtitle: "插件、片源、观看历史、收藏与漫画"
             ) { Task { await exportBackup() } }
             DSRow(
                 backupBusy == "import" ? "正在恢复备份…" : "从备份文件恢复",
@@ -204,9 +201,9 @@ private struct PluginAccountsSection: View {
     @ObservedObject private var store = PluginStore.shared
     @ObservedObject private var accounts = PluginAccountManager.shared
 
-    /// Music plugin logins belong in the Music module's own account settings, not on the main Profile header.
+    /// Only drama / manga / live plugin accounts surface here; legacy novel/music plugins stay hidden.
     private var loginPlugins: [InstalledPlugin] {
-        store.visiblePlugins.filter { $0.enabled && $0.manifest.allowsLogin && $0.manifest.type != .music }
+        store.visiblePlugins.filter { $0.enabled && $0.manifest.allowsLogin && $0.manifest.type != .music && $0.manifest.type != .novel }
     }
 
     var body: some View {
@@ -486,16 +483,14 @@ private struct ProfileAppearanceSection: View {
 
 private struct ProfileLinks: View {
     var refreshTick: Int = 0
-    @ObservedObject private var gate = SourceGate.shared
     /// Counts of stores that load from disk: read after the first frame instead of while 我的 is being built.
     @State private var counts = Counts()
-    private struct Counts: Equatable { var channels: String?; var manga: String?; var music: String?; var downloads: String?; var plugins: String? }
+    private struct Counts: Equatable { var manga: String?; var plugins: String? }
 
     var body: some View {
         Group {
             DSSection(separatorInset: 58) {
                 DSLinkRow("漫画", route: Route.mangaHome, icon: "book", value: counts.manga)
-                DSLinkRow("下载管理", route: Route.downloads, icon: "arrow.down.circle", value: counts.downloads)
             }
             DSSection(separatorInset: 58) {
                 DSLinkRow("片源管理", route: Route.sources, icon: "square.stack.3d.down.right", value: counts.plugins ?? "插件驱动")
@@ -506,13 +501,8 @@ private struct ProfileLinks: View {
         }
         .task(id: refreshTick) {
             await Task.yield()
-            let plugins = PluginStore.shared.visiblePlugins.count
-            let loggedInCount = MusicStore.shared.sourcePrefs.filter { $0.customCookie?.isEmpty == false }.count
-            let musicSrc = MusicStore.shared.enabledOnlineSources.count + MusicStore.shared.nasConfigs.count
-            counts = Counts(channels: "\(TGStore.shared.visibleChannels.count) 个",
-                            manga: MangaStore.shared.favorites.isEmpty ? nil : "收藏 \(MangaStore.shared.favorites.count)",
-                            music: loggedInCount > 0 ? "已登录 \(loggedInCount) · \(musicSrc) 源" : "\(musicSrc) 源",
-                            downloads: TGDownloads.shared.visible.isEmpty ? nil : "\(TGDownloads.shared.visible.count)",
+            let plugins = PluginStore.shared.visiblePlugins.filter { PluginType.workbenchOrder.contains($0.manifest.type) }.count
+            counts = Counts(manga: MangaStore.shared.favorites.isEmpty ? nil : "收藏 \(MangaStore.shared.favorites.count)",
                             plugins: plugins > 0 ? "\(plugins) 个" : nil)
         }
     }

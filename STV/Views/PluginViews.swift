@@ -3,7 +3,8 @@ import UniformTypeIdentifiers
 import CoreImage.CIFilterBuiltins
 
 extension PluginType {
-    static let workbenchOrder: [PluginType] = [.shortdrama, .novel, .comic, .music, .video, .live]
+    /// Plugin types with a live UI in this build; legacy novel/music plugins stay hidden (enum cases retained).
+    static let workbenchOrder: [PluginType] = [.shortdrama, .comic, .video, .live]
 
     var iconName: String {
         switch self {
@@ -58,7 +59,7 @@ func shortPluginOrigin(_ raw: String, subscriptions: [PluginSubscription]) -> St
     return raw.isEmpty ? "本地" : raw
 }
 
-/// 我的 → 插件：方案 B 频道折叠工作台（健康总览 + 6 大内容频道虚拟化折叠抽屉 + 批量治理 + 两层订阅中心）。
+/// 我的 → 插件：方案 B 频道折叠工作台（健康总览 + 内容频道虚拟化折叠抽屉 + 批量治理 + 两层订阅中心）。
 struct PluginsView: View {
     private enum Mode: String, Hashable {
         case channels, subs
@@ -105,6 +106,11 @@ struct PluginsView: View {
 
     private var hiddenAdult: Int { store.plugins.count - store.visiblePlugins.count }
 
+    /// Installed plugins that still have a UI here (legacy novel/music plugins are hidden, not deleted).
+    private var workbenchPlugins: [InstalledPlugin] {
+        store.visiblePlugins.filter { PluginType.workbenchOrder.contains($0.manifest.type) }
+    }
+
     /// Subscriptions already fetched may declare newer versions for installed plugins.
     private var subscriptionUpdates: [String: (version: String, url: String, subURL: String)] {
         var map: [String: (String, String, String)] = [:]
@@ -130,7 +136,7 @@ struct PluginsView: View {
     private var filteredPlugins: [InstalledPlugin] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let updIDs = updatableIDs
-        return store.visiblePlugins.filter { p in
+        return workbenchPlugins.filter { p in
             switch statusFilter {
             case .all: break
             case .on: if !p.enabled { return false }
@@ -165,7 +171,7 @@ struct PluginsView: View {
     }
 
     private func subVisibleEntries(_ s: PluginSubscription) -> [PluginSubscription.Entry] {
-        s.plugins.filter { !($0.adult ?? true) || gate.unlocked }
+        s.plugins.filter { (!($0.adult ?? true) || gate.unlocked) && $0.type != PluginType.novel.rawValue && $0.type != PluginType.music.rawValue }
     }
 
     private func subUpdatableCount(_ s: PluginSubscription) -> Int {
@@ -180,7 +186,7 @@ struct PluginsView: View {
     }
 
     var body: some View {
-        let allVisible = store.visiblePlugins
+        let allVisible = workbenchPlugins
         let filtered = filteredPlugins
         let updIDs = updatableIDs
         let grouped = Dictionary(grouping: filtered, by: { $0.manifest.type })
@@ -315,7 +321,7 @@ struct PluginsView: View {
     private func initDefaultExpansionIfNeeded() {
         guard !didInitExpanded else { return }
         didInitExpanded = true
-        let all = store.visiblePlugins
+        let all = workbenchPlugins
         if all.count <= 15 {
             expandedTypes = Set(all.map(\.manifest.type))
         } else {
@@ -492,7 +498,7 @@ struct PluginsView: View {
         .buttonStyle(PressScale(scale: 0.98))
     }
 
-    // MARK: - Mode 1: Channel Workbench (6 Collapsible Buckets, Fully Virtualized)
+    // MARK: - Mode 1: Channel Workbench (Collapsible Buckets, Fully Virtualized)
 
     @ViewBuilder private func channelsModeContent(
         allVisible: [InstalledPlugin],

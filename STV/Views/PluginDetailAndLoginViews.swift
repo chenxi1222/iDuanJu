@@ -29,7 +29,7 @@ struct PluginSubscriptionDetailView: View {
 
     private var visibleEntries: [PluginSubscription.Entry] {
         guard let s = subscription else { return [] }
-        return s.plugins.filter { !($0.adult ?? true) || gate.unlocked }
+        return s.plugins.filter { (!($0.adult ?? true) || gate.unlocked) && $0.type != PluginType.novel.rawValue && $0.type != PluginType.music.rawValue }
     }
 
     private var presentTypes: [PluginType] {
@@ -699,20 +699,12 @@ struct PluginLoginSheet: View {
     @State private var generation = 0
 
     private var pluginName: String { PluginStore.snapshot(pluginID)?.manifest.name ?? "插件" }
-    private var musicKind: MusicSourceKind? {
-        guard PluginStore.snapshot(pluginID)?.manifest.type == .music else { return nil }
-        return MusicSourceKind.fromPluginID(pluginID)
-    }
     private var supportsQr: Bool { accounts.supportsQrLogin(pluginID) }
     private var webURL: URL? { accounts.loginURL(for: pluginID) }
 
     var body: some View {
         Group {
-            if let kind = musicKind {
-                MusicSourceLoginSheet(pluginID: pluginID, kind: kind) { _ in
-                    onLoggedIn()
-                }
-            } else if useManualCookie {
+            if useManualCookie {
                 manualCookieBody
             } else if useWebView || !supportsQr, let url = webURL {
                 PluginVerifySheet(pluginID: pluginID, url: url, allowOAuthRedirects: true) {

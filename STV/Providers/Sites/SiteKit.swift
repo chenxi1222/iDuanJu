@@ -22,11 +22,9 @@ extension DramaSource {
         return !PluginRuntime.supportsCapability(p, "detail")
     }
     /// Hidden until enabled in 片源管理 (and optionally behind Face ID).
-    /// Telegram channel videos play in the long-video player but are not a 片源管理 site
-    /// (adult channels are gated per channel by `SourceGate.showAdultChannels`).
     var isAdult: Bool {
         if let p = pluginID { return PluginStore.snapshot(p)?.manifest.adult ?? true }
-        return isLongVideo && self != .telegram
+        return isLongVideo
     }
     var isBuiltin: Bool { !isAdult }
     /// MissAV mirrors want the iPhone Safari UA; the verify sheet must use the same one for `cf_clearance`.
@@ -55,7 +53,6 @@ extension DramaSource {
         case .youporn: "youporn.com"
         case .redtube: "redtube.com"
         case .hqporner: "hqporner.com"
-        case .telegram: "t.me"
         default:
             if let p = pluginID { PluginStore.snapshot(p)?.manifest.httpDomains.first ?? p }
             else { rawValue }
@@ -100,7 +97,6 @@ enum Sites {
         case .youporn: p = YouPornProvider()
         case .redtube: p = RedTubeProvider()
         case .hqporner: p = HQPornerProvider()
-        case .telegram: p = TGVideoProvider()
         default: p = nil
         }
         return p

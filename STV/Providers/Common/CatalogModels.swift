@@ -5,7 +5,8 @@ import Foundation
 struct DramaSource: RawRepresentable, Hashable, Codable, Identifiable, Sendable {
     let rawValue: String
     init?(rawValue: String) {
-        guard rawValue == "legado" || Self.builtins.contains(where: { $0.rawValue == rawValue })
+        // "legado" / "telegram" stay decodable so legacy history/favorite entries load (and show as 已移除来源).
+        guard rawValue == "legado" || rawValue == "telegram" || Self.builtins.contains(where: { $0.rawValue == rawValue })
                 || (rawValue.hasPrefix("p.") && rawValue.count > 2)
                 // Keep decoding legacy history/favorite entries cleanly without crashing.
                 || (rawValue.hasPrefix("cms.") && rawValue.count > 4)
@@ -28,9 +29,7 @@ struct DramaSource: RawRepresentable, Hashable, Codable, Identifiable, Sendable 
     static let youporn = DramaSource("youporn")
     static let redtube = DramaSource("redtube")
     static let hqporner = DramaSource("hqporner")
-    static let legado = DramaSource("legado")
-    static let telegram = DramaSource("telegram")
-    static let builtins: [DramaSource] = [.hongguo, .huangguo, .jable, .missav, .hanime1, .supjav, .eporner, .xvideos, .xnxx, .pornhub, .youporn, .redtube, .hqporner, .telegram]
+    static let builtins: [DramaSource] = [.hongguo, .huangguo, .jable, .missav, .hanime1, .supjav, .eporner, .xvideos, .xnxx, .pornhub, .youporn, .redtube, .hqporner]
 
     static func plugin(_ id: String) -> DramaSource { DramaSource("p." + id) }
     /// JS plugin id when this is a plugin source.
@@ -53,8 +52,6 @@ struct DramaSource: RawRepresentable, Hashable, Codable, Identifiable, Sendable 
         case .youporn: "YouPorn"
         case .redtube: "RedTube"
         case .hqporner: "HQPorner"
-        case .legado: "视频书"
-        case .telegram: "Telegram"
         default:
             if let p = pluginID { PluginStore.snapshot(p)?.manifest.name ?? "插件（已移除）" }
             else { "已移除来源" }
