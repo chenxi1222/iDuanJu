@@ -11,6 +11,9 @@ mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 LOG_DIR="${STV_BUILD_LOG_DIR:-$OUT/logs}"
 mkdir -p "$LOG_DIR"
+# App icon is stored base64-encoded (snapshot pushes cannot carry binaries);
+# materialize the 1024x1024 PNG into the asset catalog before building.
+python3 -c "import base64,pathlib; pathlib.Path('STV/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png').write_bytes(base64.b64decode(pathlib.Path('scripts/appicon-1024.png.b64').read_bytes()))"
 xcodegen generate >/dev/null
 common=(-project STV.xcodeproj -scheme STV -configuration Release CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="")
 
