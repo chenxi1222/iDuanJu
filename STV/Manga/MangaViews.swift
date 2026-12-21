@@ -17,7 +17,6 @@ struct MangaHomeView: View {
     /// Refreshed on plugin / gate changes; walking every comic plugin used to happen several times per body.
     @State private var sources: [MangaSourceID] = []
     @State private var showBackToTop = false
-    @State private var showSearch = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.layoutMetrics) private var layout
 
@@ -34,10 +33,8 @@ struct MangaHomeView: View {
                     Color.clear.frame(height: 1)
                         .compatScrollThresholdAnchor(showAt: 360, hideAt: 160)
                         .id("manga.top")
-                if embedded { mangaHeader.padding(.horizontal, 20) }
+                if embedded { mangaTopSection }
                 if let src = source, let prov = activeProvider {
-                    if embedded && showSearch { searchField(src).padding(.horizontal, 16) }
-                    if searching == nil { categoryRow(prov) }
                     if searching == nil { MangaContinueRow() }
                     if let error { Text(error).dsFont(13, relativeTo: .footnote).foregroundStyle(STVTheme.accentWarm).padding(.horizontal, 16) }
                     LazyVGrid(columns: layout.posterGridItems(spacing: 10), spacing: 16) {
@@ -123,12 +120,8 @@ struct MangaHomeView: View {
         Group {
             if embedded { list.homePageInset() }
             else {
-                list.liquidTopBar(collapsible: !showSearch) {
-                    VStack(spacing: 10) {
-                        mangaHeader
-                        if showSearch, let src = source { searchField(src) }
-                    }
-                    .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 8)
+                list.liquidTopBar {
+                    mangaTopSection.padding(.top, 8).padding(.bottom, 8)
                 }
                 .background(STVTheme.bg.ignoresSafeArea()).toolbar(.hidden, for: .navigationBar)
             }
@@ -141,45 +134,75 @@ struct MangaHomeView: View {
         .accessibilityIdentifier("manga.home")
     }
 
-    /// Header styled like 找剧: underline tabs on the left (here the manga sources),
-    /// bookshelf + search icon buttons on the right. No back button / centered title / source chips.
-    private var mangaHeader: some View {
-        HStack(alignment: .center, spacing: 10) {
-            if showsBackButton { DSBackButton { dismiss() } }
-            if sources.isEmpty {
-                Text("漫画").dsFont(24, .heavy, relativeTo: .title2).foregroundStyle(STVTheme.text)
-                    .frame(height: 40, alignment: .bottom)
-            } else {
-                UnderlineTabs(
-                    items: sources,
-                    selection: Binding(
-                        get: { source ?? sources[0] },
-                        set: { new in if new != source { category = nil; items = []; searching = nil; query = ""; source = new } }
-                    ),
-                    label: \.label,
-                    small: sources.count > 2,
-                    idPrefix: "manga.source"
-                )
-            }
-            Spacer(minLength: 0)
-            NavigationLink(value: Route.mangaLibrary) { DSBarLabel(systemName: "books.vertical") }
+    /// Top section styled like 首页: search pill + 书架 pill, big underline source tabs,
+    /// then category chips. No back button (bottom tab) / centered title / source chips.
+    private var mangaTopSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                if showsBackButton { DSBackButton { dismiss() } }
+                if let src = source {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .medium)).foregroundStyle(STVTheme.secondary)
+                        TextField("在「\(src.label)」中搜索", text: $query,
+                                  prompt: Text("在「\(src.label)」中搜索").foregroundColor(STVTheme.tertiary))
+                            .submitLabel(.search)
+                            .onSubmit { searching = query.isEmpty ? nil : query; reload() }
+                            .font(.system(size: 16)).foregroundStyle(STVTheme.text).tint(STVTheme.accent)
+                            .accessibilityIdentifier("manga.search.input")
+                        if !query.isEmpty || searching != nil {
+                            Button { query = ""; if searching != nil { searching = nil; reload() } } label: {
+                                Image(systemName: "xmark.circle.fill").font(.system(size: 16)).foregroundStyle(STVTheme.tertiary)
+                                    .frame(width: 32, height: 32).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).accessibilityLabel("清除搜索")
+                        }
+                    }
+                    .padding(.leading, 14).padding(.trailing, 6).frame(height: 44)
+                    .background(STVTheme.glass, in: Capsule())
+                    .overlay { Capsule().strokeBorder(STVTheme.hairline, lineWidth: 0.8) }
+                } else {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .medium)).foregroundStyle(STVTheme.secondary)
+                        Text("搜索漫画").font(.system(size: 16)).foregroundStyle(STVTheme.tertiary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14).frame(height: 44)
+                    .background(STVTheme.glass, in: Capsule())
+                    .overlay { Capsule().strokeBorder(STVTheme.hairline, lineWidth: 0.8) }
+                }
+                NavigationLink(value: Route.mangaLibrary) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "books.vertical").font(.system(size: 14, weight: .semibold)).foregroundStyle(STVTheme.accent)
+                        Text("书架").font(.system(size: 15, weight: .semibold)).foregroundStyle(STVTheme.text)
+                    }
+                    .padding(.horizontal, 16).frame(height: 44)
+                    .liquidGlass(Capsule(), interactive: true)
+                    .contentShape(Capsule())
+                }
                 .buttonStyle(GlassPress())
                 .accessibilityIdentifier("manga.library").accessibilityLabel("书架")
-            Button {
-                DS.tick()
-                withAnimation(DS.motion(DS.select, reduce: false)) { showSearch.toggle() }
-                if !showSearch && searching != nil { query = ""; searching = nil; reload() }
-            } label: {
-                DSBarLabel(systemName: "magnifyingglass", tint: showSearch ? STVTheme.accent : nil)
             }
-            .buttonStyle(GlassPress())
-            .accessibilityIdentifier("manga.searchToggle").accessibilityLabel("搜索")
+            .padding(.horizontal, 16)
+            Group {
+                if sources.isEmpty {
+                    Text("漫画").dsFont(24, .heavy, relativeTo: .title2).foregroundStyle(STVTheme.text)
+                        .frame(height: 40, alignment: .bottom)
+                } else {
+                    UnderlineTabs(
+                        items: sources,
+                        selection: Binding(
+                            get: { source ?? sources[0] },
+                            set: { new in if new != source { category = nil; items = []; searching = nil; query = ""; source = new } }
+                        ),
+                        label: \.label,
+                        small: sources.count > 2,
+                        idPrefix: "manga.source"
+                    )
+                }
+            }
+            .padding(.horizontal, 16)
+            if searching == nil, let prov = activeProvider, source != nil { categoryRow(prov) }
         }
-    }
-
-    private func searchField(_ src: MangaSourceID) -> some View {
-        SearchField(text: $query, placeholder: "搜索\(src.label)", onSubmit: { searching = query.isEmpty ? nil : query; reload() },
-                    onCancel: searching == nil ? nil : { query = ""; searching = nil; reload() })
     }
 
     private func refreshSources() {
