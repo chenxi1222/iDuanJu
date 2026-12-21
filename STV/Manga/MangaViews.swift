@@ -171,7 +171,7 @@ struct MangaHomeView: View {
                     .overlay { Capsule().strokeBorder(STVTheme.hairline, lineWidth: 0.8) }
                 }
                 NavigationLink(value: Route.mangaLibrary) {
-                    Image(systemName: "books.vertical").font(.system(size: 16, weight: .semibold)).foregroundStyle(STVTheme.accent)
+                    Image(systemName: "book.closed.fill").font(.system(size: 18, weight: .semibold)).foregroundStyle(STVTheme.text)
                         .frame(width: 44, height: 44)
                     .liquidGlass(Capsule(), interactive: true)
                     .contentShape(Capsule())
