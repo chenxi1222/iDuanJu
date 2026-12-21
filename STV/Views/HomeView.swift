@@ -1244,10 +1244,7 @@ struct HomeView: View {
                             if featuresBucketExpanded {
                                 Hairline().padding(.leading, 13)
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 8) {
-                                    homeFeatureChip("频道", on: gate.showChannelsTab) { gate.setShowChannelsTab(!gate.showChannelsTab) }
                                     homeFeatureChip("漫画", on: gate.showMangaTab) { gate.setShowMangaTab(!gate.showMangaTab) }
-                                    homeFeatureChip("底部小说", on: gate.showNovelTab) { gate.setShowNovelTab(!gate.showNovelTab) }
-                                    homeFeatureChip("底部音乐", on: gate.showMusicTab) { gate.setShowMusicTab(!gate.showMusicTab) }
                                 }
                                 .padding(12)
                             }

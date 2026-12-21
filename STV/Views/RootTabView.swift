@@ -60,6 +60,7 @@ struct RootTabView: View {
     @State private var stableViewportSize: CGSize = .zero
     @Namespace private var musicPlayerNS
 
+    static let mangaTabId = 1
     static let musicTabId = 3
     static let profileTabId = 4
     static let searchTabId = 5
@@ -69,8 +70,7 @@ struct RootTabView: View {
         switch key {
         case "home": return "首页"
         case "discover": return "找剧"
-        case "music": return "音乐"
-        case "novel": return "小说"
+        case "manga": return "漫画"
         case "profile": return "我的"
         default: return key
         }
@@ -85,8 +85,7 @@ struct RootTabView: View {
         let catalog: [String: (id: Int, title: String, symbol: String, glyph: YMTabGlyph?)] = [
             "home": (0, "首页", "house.fill", .home),
             "discover": (2, "找剧", "square.grid.2x2.fill", .discover),
-            "music": (musicTabId, "音乐", "music.note", .music),
-            "novel": (novelTabId, "小说", "book.closed.fill", nil),
+            "manga": (mangaTabId, "漫画", "books.vertical.fill", nil),
             "profile": (profileTabId, "我的", "person.crop.circle.fill", .profile),
         ]
         let orderedKeys = SourceGate.orderedBottomTabKeys(showMusic: showMusic, showNovel: showNovel, savedOrder: order)
@@ -111,10 +110,8 @@ struct RootTabView: View {
     init() {
         let env = ProcessInfo.processInfo.environment
         let initial: Int
-        if env["STV_HOME_TAB"] == "music" || env["STV_HOME_SRC"] == "music" {
-            initial = Self.musicTabId
-        } else if env["STV_HOME_TAB"] == "novel" || env["STV_HOME_SRC"] == "novel" {
-            initial = Self.novelTabId
+        if env["STV_HOME_TAB"] == "manga" || env["STV_HOME_SRC"] == "manga" {
+            initial = Self.mangaTabId
         } else if let raw = env["STV_TAB"], let idx = Int(raw), (0...Self.novelTabId).contains(idx) {
             initial = idx
         } else {
@@ -360,12 +357,7 @@ struct RootTabView: View {
             let railInset: CGFloat = metrics.useRail ? metrics.railWidth : 0
             tabSlot(0, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { HomeView() }
             tabSlot(2, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { CategoryView() }
-            if gate.showMusicTab {
-                tabSlot(Self.musicTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { MusicHomeView(isRootTab: true) }
-            }
-            if gate.showNovelTab {
-                tabSlot(Self.novelTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { NovelHomeView(embedded: false) }
-            }
+            tabSlot(Self.mangaTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { MangaHomeView() }
             tabSlot(Self.profileTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { ProfileView() }
             tabSlot(Self.searchTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { SearchView() }
         }
@@ -440,8 +432,7 @@ struct RootTabView: View {
         switch idx {
         case 0: HomeView()
         case 2: CategoryView()
-        case Self.musicTabId: MusicHomeView(isRootTab: true)
-        case Self.novelTabId: NovelHomeView(embedded: false)
+        case Self.mangaTabId: MangaHomeView()
         case Self.profileTabId: ProfileView()
         default: SearchView()
         }

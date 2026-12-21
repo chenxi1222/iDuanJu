@@ -494,9 +494,7 @@ private struct ProfileLinks: View {
     var body: some View {
         Group {
             DSSection(separatorInset: 58) {
-                DSLinkRow("Telegram 频道", route: Route.channels, icon: "paperplane", value: counts.channels)
                 DSLinkRow("漫画", route: Route.mangaHome, icon: "book", value: counts.manga)
-                DSLinkRow("音乐与音源设置", route: Route.musicSettings, icon: "music.note.list", value: counts.music)
                 DSLinkRow("下载管理", route: Route.downloads, icon: "arrow.down.circle", value: counts.downloads)
             }
             DSSection(separatorInset: 58) {

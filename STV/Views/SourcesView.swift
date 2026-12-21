@@ -57,10 +57,7 @@ struct SourcesView: View {
                             showBottomTabOrder = true
                         }
                         .accessibilityIdentifier("sources.bottomTabOrder")
-                        DSToggleRow("显示「频道」标签", isOn: Binding(get: { gate.showChannelsTab }, set: { gate.setShowChannelsTab($0) }), icon: "paperplane")
                         DSToggleRow("显示「漫画」标签", isOn: Binding(get: { gate.showMangaTab }, set: { gate.setShowMangaTab($0) }), icon: "book")
-                        DSToggleRow("底部导航显示「小说」", isOn: Binding(get: { gate.showNovelTab }, set: { gate.setShowNovelTab($0) }), icon: "text.book.closed", subtitle: "在底部导航栏（平板侧栏）显示独立小说入口，与音乐平级")
-                        DSToggleRow("底部导航显示「音乐」", isOn: Binding(get: { gate.showMusicTab }, set: { gate.setShowMusicTab($0) }), icon: "music.note", subtitle: "在底部导航栏（平板侧栏）显示独立音乐入口")
                     }
                     DSSection("插件", separatorInset: 58) {
                         DSLinkRow("插件管理", route: Route.plugins, icon: "puzzlepiece.extension", subtitle: "导入 .idjplugin 插件、订阅与账号登录")
@@ -88,12 +85,9 @@ struct SourcesView: View {
                             }
                         }
                     }
-                    DSSection("频道与漫画（默认隐藏）",
+                    DSSection("漫画（默认隐藏）",
                               footer: "开启后，已安装的成人插件、频道或漫画源才会出现在「发现」和「搜索」里；关闭后收藏、观看记录仍保留在本机，只是不再显示。",
                               separatorInset: 58) {
-                        DSToggleRow("成人 Telegram 频道", isOn: Binding(get: { gate.adultChannels }, set: { gate.setAdultChannels($0) }), icon: "paperplane",
-                                    subtitle: "你标记为成人的 Telegram 频道；开启后才出现在「频道」")
-                            .accessibilityIdentifier("sources.adultChannels")
                         DSToggleRow("成人漫画源", isOn: Binding(get: { gate.adultManga }, set: { gate.setAdultManga($0) }), icon: "book.closed",
                                     subtitle: "控制你自行安装的成人漫画插件；插件结果一律过滤未成年人相关标签")
                     }

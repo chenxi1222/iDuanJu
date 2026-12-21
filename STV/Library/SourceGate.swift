@@ -82,10 +82,10 @@ final class SourceGate: ObservableObject {
         bottomTabOrder = Self.sanitizeBottomTabOrder(d.stringArray(forKey: Self.bottomTabOrderKey) ?? [])
         bottomTabLabels = Self.sanitizeBottomTabLabels((d.dictionary(forKey: Self.bottomTabLabelsKey) as? [String: String]) ?? [:])
         pinnedSearchSources = d.stringArray(forKey: Self.pinnedSearchKey) ?? []
-        showChannelsTab = (d.object(forKey: Self.showChannelsKey) as? Bool) ?? true
+        showChannelsTab = false
         showMangaTab = (d.object(forKey: Self.showMangaKey) as? Bool) ?? true
-        showNovelTab = (d.object(forKey: Self.showNovelKey) as? Bool) ?? true
-        showMusicTab = (d.object(forKey: Self.showMusicKey) as? Bool) ?? true
+        showNovelTab = false
+        showMusicTab = false
         #if DEBUG
         // Simulator screenshot hook: STV_SOURCES=jable,missav enables those sites for this run.
         if let e = ProcessInfo.processInfo.environment["STV_SOURCES"], !e.isEmpty {
@@ -140,10 +140,10 @@ final class SourceGate: ObservableObject {
     func setHuangguo(_ on: Bool) { huangguo = on; d.set(on, forKey: "stv.sources.huangguo"); revision += 1 }
     func setAdultChannels(_ on: Bool) { adultChannels = on; d.set(on, forKey: "stv.sources.adultChannels"); revision += 1 }
     func setAdultManga(_ on: Bool) { adultManga = on; d.set(on, forKey: "stv.sources.adultManga"); revision += 1 }
-    func setShowChannelsTab(_ on: Bool) { showChannelsTab = on; d.set(on, forKey: Self.showChannelsKey); revision += 1 }
+    func setShowChannelsTab(_ on: Bool) { showChannelsTab = false; _ = on; d.set(on, forKey: Self.showChannelsKey); revision += 1 }
     func setShowMangaTab(_ on: Bool) { showMangaTab = on; d.set(on, forKey: Self.showMangaKey); revision += 1 }
-    func setShowNovelTab(_ on: Bool) { showNovelTab = on; d.set(on, forKey: Self.showNovelKey); revision += 1 }
-    func setShowMusicTab(_ on: Bool) { showMusicTab = on; d.set(on, forKey: Self.showMusicKey); revision += 1 }
+    func setShowNovelTab(_ on: Bool) { showNovelTab = false; _ = on; d.set(on, forKey: Self.showNovelKey); revision += 1 }
+    func setShowMusicTab(_ on: Bool) { showMusicTab = false; _ = on; d.set(on, forKey: Self.showMusicKey); revision += 1 }
 
     func set(_ s: DramaSource, on: Bool) {
         if let pid = s.pluginID {
@@ -174,10 +174,10 @@ final class SourceGate: ObservableObject {
         bottomTabOrder = Self.sanitizeBottomTabOrder(d.stringArray(forKey: Self.bottomTabOrderKey) ?? [])
         bottomTabLabels = Self.sanitizeBottomTabLabels((d.dictionary(forKey: Self.bottomTabLabelsKey) as? [String: String]) ?? [:])
         pinnedSearchSources = d.stringArray(forKey: Self.pinnedSearchKey) ?? []
-        showChannelsTab = (d.object(forKey: Self.showChannelsKey) as? Bool) ?? true
+        showChannelsTab = false
         showMangaTab = (d.object(forKey: Self.showMangaKey) as? Bool) ?? true
-        showNovelTab = (d.object(forKey: Self.showNovelKey) as? Bool) ?? true
-        showMusicTab = (d.object(forKey: Self.showMusicKey) as? Bool) ?? true
+        showNovelTab = false
+        showMusicTab = false
         revision += 1
     }
 
@@ -243,7 +243,7 @@ final class SourceGate: ObservableObject {
     // MARK: Bottom tab ordering & naming
 
     nonisolated static let bottomTabLabelMaxLength = 12
-    nonisolated static let defaultBottomTabKeys: [String] = ["home", "discover", "music", "novel", "profile"]
+    nonisolated static let defaultBottomTabKeys: [String] = ["home", "discover", "manga", "profile"]
 
     nonisolated static func sanitizeBottomTabOrder(_ raw: [String]) -> [String] {
         var seen = Set<String>()
@@ -268,10 +268,8 @@ final class SourceGate: ObservableObject {
     }
 
     nonisolated static func orderedBottomTabKeys(showMusic: Bool, showNovel: Bool, savedOrder: [String]) -> [String] {
-        var visible: [String] = ["home", "discover"]
-        if showMusic { visible.append("music") }
-        if showNovel { visible.append("novel") }
-        visible.append("profile")
+        _ = showMusic; _ = showNovel
+        let visible: [String] = ["home", "discover", "manga", "profile"]
         let cleanOrder = sanitizeBottomTabOrder(savedOrder)
         guard !cleanOrder.isEmpty else { return visible }
         var rank: [String: Int] = [:]

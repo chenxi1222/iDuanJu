@@ -101,7 +101,6 @@ enum HomeSource: Hashable, Identifiable {
             return PluginRuntime.supportsCapability(pid, "home") || PluginRuntime.supportsCapability(pid, "category")
         }
         var list: [HomeSource] = sites.isEmpty ? [.discoverEmpty] : sites.map { .site($0) }
-        if g.showChannelsTab { list.append(.channels) }
         if g.showMangaTab { list.append(.manga) }
         return list
     }
