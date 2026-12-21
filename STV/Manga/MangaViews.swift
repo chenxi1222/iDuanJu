@@ -140,47 +140,53 @@ struct MangaHomeView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 if showsBackButton { DSBackButton { dismiss() } }
-                if let src = source {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .medium)).foregroundStyle(STVTheme.secondary)
-                        TextField("在「\(src.label)」中搜索", text: $query,
-                                  prompt: Text("在「\(src.label)」中搜索").foregroundColor(STVTheme.tertiary))
+                // Exact copy of the Home top row: search pill + channel pill (频道 → 漫画 · 源数量).
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .semibold))
+                    if source != nil {
+                        TextField("在「漫画」\(sources.count) 个漫画源中搜索", text: $query,
+                                  prompt: Text("在「漫画」\(sources.count) 个漫画源中搜索").foregroundColor(STVTheme.secondary))
                             .submitLabel(.search)
                             .onSubmit { searching = query.isEmpty ? nil : query; reload() }
-                            .font(.system(size: 16)).foregroundStyle(STVTheme.text).tint(STVTheme.accent)
+                            .font(.system(size: 14.5)).foregroundStyle(STVTheme.text).tint(STVTheme.accent)
                             .accessibilityIdentifier("manga.search.input")
                         if !query.isEmpty || searching != nil {
                             Button { query = ""; if searching != nil { searching = nil; reload() } } label: {
-                                Image(systemName: "xmark.circle.fill").font(.system(size: 16)).foregroundStyle(STVTheme.tertiary)
-                                    .frame(width: 32, height: 32).contentShape(Rectangle())
+                                Image(systemName: "xmark.circle.fill").font(.system(size: 15)).foregroundStyle(STVTheme.tertiary)
+                                    .frame(width: 28, height: 28).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain).accessibilityLabel("清除搜索")
                         }
-                    }
-                    .padding(.leading, 14).padding(.trailing, 6).frame(height: 44)
-                    .background(STVTheme.glass, in: Capsule())
-                    .overlay { Capsule().strokeBorder(STVTheme.hairline, lineWidth: 0.8) }
-                } else {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .medium)).foregroundStyle(STVTheme.secondary)
-                        Text("搜索漫画").font(.system(size: 16)).foregroundStyle(STVTheme.tertiary)
+                    } else {
+                        Text("在「漫画」0 个漫画源中搜索").font(.system(size: 14.5)).lineLimit(1)
                         Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 14).frame(height: 44)
-                    .background(STVTheme.glass, in: Capsule())
-                    .overlay { Capsule().strokeBorder(STVTheme.hairline, lineWidth: 0.8) }
                 }
-                NavigationLink(value: Route.mangaLibrary) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "book.pages").font(.system(size: 18, weight: .semibold)).foregroundStyle(STVTheme.text)
-                        Text("漫画").font(.system(size: 15, weight: .semibold)).foregroundStyle(STVTheme.text)
+                .foregroundStyle(STVTheme.secondary)
+                .padding(.horizontal, 14).frame(height: 42).contentShape(Capsule())
+                .ymControlSurface(Capsule(style: .continuous), floating: true)
+                Menu {
+                    ForEach(sources) { src in
+                        Button {
+                            if src != source { category = nil; items = []; searching = nil; query = ""; source = src }
+                        } label: {
+                            if src == source { Label(src.label, systemImage: "checkmark") } else { Text(src.label) }
+                        }
                     }
-                    .padding(.horizontal, 14).frame(height: 44)
-                    .liquidGlass(Capsule(), interactive: true)
-                    .contentShape(Capsule())
+                    if !sources.isEmpty { Divider() }
+                    NavigationLink(value: Route.mangaLibrary) { Label("书架", systemImage: "books.vertical") }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "line.3.horizontal.decrease").font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(STVTheme.accent)
+                        Text("漫画 · \(sources.count)").font(.system(size: 13.5, weight: .semibold))
+                    }
+                    .foregroundStyle(STVTheme.text)
+                    .padding(.horizontal, 14).frame(height: 42).contentShape(Capsule())
+                    .ymControlSurface(Capsule(style: .continuous), floating: true)
                 }
                 .buttonStyle(GlassPress())
-                .accessibilityIdentifier("manga.library").accessibilityLabel("书架")
+                .accessibilityIdentifier("manga.channels").accessibilityLabel("漫画源与书架")
             }
             .padding(.horizontal, 16)
             Group {
