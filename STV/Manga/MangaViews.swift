@@ -3,6 +3,8 @@ import SwiftUI
 /// 漫画 home: source switch, category chips, cover grid, search, 继续阅读 / 收藏.
 struct MangaHomeView: View {
     var embedded = false
+    /// Only when pushed from elsewhere (e.g. 我的 → 漫画); the bottom-tab page has no back button.
+    var showsBackButton = false
     @State private var source: MangaSourceID? = nil
     @State private var category: MangaCategory?
     @State private var items: [MangaItem] = []
@@ -15,6 +17,8 @@ struct MangaHomeView: View {
     /// Refreshed on plugin / gate changes; walking every comic plugin used to happen several times per body.
     @State private var sources: [MangaSourceID] = []
     @State private var showBackToTop = false
+    @State private var showSearch = false
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.layoutMetrics) private var layout
 
     private var activeProvider: MangaProvider? { MangaFixtures.provider ?? source?.provider }
@@ -30,11 +34,9 @@ struct MangaHomeView: View {
                     Color.clear.frame(height: 1)
                         .compatScrollThresholdAnchor(showAt: 360, hideAt: 160)
                         .id("manga.top")
-                if embedded && !sources.isEmpty { sourceRow }
+                if embedded { mangaHeader.padding(.horizontal, 20) }
                 if let src = source, let prov = activeProvider {
-                    SearchField(text: $query, placeholder: "搜索\(src.label)", onSubmit: { searching = query.isEmpty ? nil : query; reload() },
-                                onCancel: searching == nil ? nil : { query = ""; searching = nil; reload() })
-                        .padding(.horizontal, 16)
+                    if embedded && showSearch { searchField(src).padding(.horizontal, 16) }
                     if searching == nil { categoryRow(prov) }
                     if searching == nil { MangaContinueRow() }
                     if let error { Text(error).dsFont(13, relativeTo: .footnote).foregroundStyle(STVTheme.accentWarm).padding(.horizontal, 16) }
@@ -120,7 +122,16 @@ struct MangaHomeView: View {
         }
         Group {
             if embedded { list.homePageInset() }
-            else { list.liquidTopBar { VStack(spacing: 0) { MangaNavBar(); if !sources.isEmpty { sourceRow.padding(.bottom, 8) } } }.background(STVTheme.bg.ignoresSafeArea()).toolbar(.hidden, for: .navigationBar) }
+            else {
+                list.liquidTopBar(collapsible: !showSearch) {
+                    VStack(spacing: 10) {
+                        mangaHeader
+                        if showSearch, let src = source { searchField(src) }
+                    }
+                    .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 8)
+                }
+                .background(STVTheme.bg.ignoresSafeArea()).toolbar(.hidden, for: .navigationBar)
+            }
         }
         .task(id: "\(source?.rawValue ?? "")|\(category?.id ?? "")") { await load(more: false) }
         .onAppear { refreshSources() }
@@ -130,9 +141,45 @@ struct MangaHomeView: View {
         .accessibilityIdentifier("manga.home")
     }
 
-    private struct MangaNavBar: View {
-        @Environment(\.dismiss) private var dismiss
-        var body: some View { DSNavBar(title: "漫画") { DSBackButton { dismiss() } } }
+    /// Header styled like 找剧: underline tabs on the left (here the manga sources),
+    /// bookshelf + search icon buttons on the right. No back button / centered title / source chips.
+    private var mangaHeader: some View {
+        HStack(alignment: .center, spacing: 10) {
+            if showsBackButton { DSBackButton { dismiss() } }
+            if sources.isEmpty {
+                Text("漫画").dsFont(24, .heavy, relativeTo: .title2).foregroundStyle(STVTheme.text)
+                    .frame(height: 40, alignment: .bottom)
+            } else {
+                UnderlineTabs(
+                    items: sources,
+                    selection: Binding(
+                        get: { source ?? sources[0] },
+                        set: { new in if new != source { category = nil; items = []; searching = nil; query = ""; source = new } }
+                    ),
+                    label: \.label,
+                    small: sources.count > 2,
+                    idPrefix: "manga.source"
+                )
+            }
+            Spacer(minLength: 0)
+            NavigationLink(value: Route.mangaLibrary) { DSBarLabel(systemName: "books.vertical") }
+                .buttonStyle(GlassPress())
+                .accessibilityIdentifier("manga.library").accessibilityLabel("书架")
+            Button {
+                DS.tick()
+                withAnimation(DS.motion(DS.select, reduce: false)) { showSearch.toggle() }
+                if !showSearch && searching != nil { query = ""; searching = nil; reload() }
+            } label: {
+                DSBarLabel(systemName: "magnifyingglass", tint: showSearch ? STVTheme.accent : nil)
+            }
+            .buttonStyle(GlassPress())
+            .accessibilityIdentifier("manga.searchToggle").accessibilityLabel("搜索")
+        }
+    }
+
+    private func searchField(_ src: MangaSourceID) -> some View {
+        SearchField(text: $query, placeholder: "搜索\(src.label)", onSubmit: { searching = query.isEmpty ? nil : query; reload() },
+                    onCancel: searching == nil ? nil : { query = ""; searching = nil; reload() })
     }
 
     private func refreshSources() {
@@ -142,25 +189,6 @@ struct MangaHomeView: View {
         category = nil
         items = []
         source = now.first
-    }
-
-    private var sourceRow: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(sources) { s in
-                        GlassChip(title: s.label, selected: s == source) { if s != source { category = nil; items = []; source = s } }
-                            .accessibilityIdentifier("manga.source.\(s.rawValue)")
-                    }
-                }
-                .padding(.leading, 16)
-            }
-            .compatScrollBounceBasedOnSize(axes: .horizontal)
-            NavigationLink(value: Route.mangaLibrary) { DSBarLabel(systemName: "books.vertical") }
-                .buttonStyle(GlassPress())
-                .padding(.trailing, 16)
-                .accessibilityIdentifier("manga.library").accessibilityLabel("书架")
-        }
     }
 
     private func categoryRow(_ provider: MangaProvider) -> some View {

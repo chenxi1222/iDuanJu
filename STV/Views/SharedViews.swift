@@ -153,7 +153,7 @@ extension View {
                 case .history: LibraryListView(kind: .history)
                 case .sources: SourcesView()
                 case .licenses: LicensesView()
-                case .mangaHome: MangaHomeView()
+                case .mangaHome: MangaHomeView(showsBackButton: true)
                 case .manga(let m): MangaDetailView(item: m)
                 case .mangaLibrary: MangaLibraryView()
                 case .plugins: PluginsView()
