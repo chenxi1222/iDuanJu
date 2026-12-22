@@ -33,7 +33,7 @@ final class SourceGate: ObservableObject {
     @Published private(set) var homeFolders: [HomeFolder] = []
     /// User-defined short aliases for Home / Search source labels (`HomeSource.key -> alias`).
     @Published private(set) var homeAliases: [String: String] = [:]
-    /// Persisted custom ordering of bottom navigation tabs (`home`, `discover`, `manga`, `profile`, plus foreign desktop keys). Empty = default order.
+    /// Persisted custom ordering of bottom navigation tabs (`home`, `manga`, `live`, `profile`, plus foreign desktop keys). Empty = default order. Legacy `discover` （找剧） entries in a saved order are ignored: orderedBottomTabKeys only returns defaultBottomTabKeys.
     @Published private(set) var bottomTabOrder: [String] = []
     /// Persisted custom display labels for bottom navigation tabs (`key -> label`, trimmed, max 12 chars).
     @Published private(set) var bottomTabLabels: [String: String] = [:]
@@ -222,7 +222,7 @@ final class SourceGate: ObservableObject {
     // MARK: Bottom tab ordering & naming
 
     nonisolated static let bottomTabLabelMaxLength = 12
-    nonisolated static let defaultBottomTabKeys: [String] = ["home", "discover", "manga", "profile"]
+    nonisolated static let defaultBottomTabKeys: [String] = ["home", "manga", "live", "profile"]
 
     nonisolated static func sanitizeBottomTabOrder(_ raw: [String]) -> [String] {
         var seen = Set<String>()
@@ -247,14 +247,21 @@ final class SourceGate: ObservableObject {
     }
 
     nonisolated static func orderedBottomTabKeys(savedOrder: [String]) -> [String] {
-        let visible: [String] = ["home", "discover", "manga", "profile"]
+        let visible = defaultBottomTabKeys
         let cleanOrder = sanitizeBottomTabOrder(savedOrder)
         guard !cleanOrder.isEmpty else { return visible }
         var rank: [String: Int] = [:]
         for (i, k) in cleanOrder.enumerated() where rank[k] == nil { rank[k] = i }
-        let known = visible.filter { rank[$0] != nil }.sorted { rank[$0]! < rank[$1]! }
-        let fresh = visible.filter { rank[$0] == nil }
-        return known + fresh
+        var out = visible.filter { rank[$0] != nil }.sorted { rank[$0]! < rank[$1]! }
+        // Tabs added after the user saved an order slot into their default
+        // position (e.g. 直播 before 我的) instead of trailing at the end.
+        for key in visible where rank[key] == nil {
+            let defaultIndex = visible.firstIndex(of: key) ?? out.count
+            let anchor = visible[defaultIndex...].first { out.contains($0) }
+            if let anchor, let i = out.firstIndex(of: anchor) { out.insert(key, at: i) }
+            else { out.append(key) }
+        }
+        return out
     }
 
     func orderedBottomTabKeys() -> [String] {

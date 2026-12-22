@@ -415,6 +415,11 @@ struct DanmakuOverlay: View {
     var previewActive: Bool = false
     /// Explicit pause signal from parent player state (paused / buffering / PiP).
     var playbackPaused: Bool = false
+    /// Platform live danmaku （斗鱼/虎牙）: when set, real-time
+    /// messages are stamped with the current playback time and fed into the
+    /// same time-coded pipeline as VOD danmaku.
+    var livePlatform: LivePlatformKind? = nil
+    var liveRoomId: String = ""
 
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var settings = DanmakuSettings.shared
@@ -429,6 +434,9 @@ struct DanmakuOverlay: View {
     @State private var episodeStageOffset: Double = 0
     @State private var episodeLaneTails: [DanmakuLayout.LaneTail?] = []
     @State private var lastTransitionSeq: Int = -1
+    @State private var liveConnection: LiveDanmakuConnection?
+    @State private var liveBuffer: [LiveDanmakuMessage] = []
+    @State private var liveFlushTask: Task<Void, Never>?
 
     var body: some View {
         let shouldPause = !previewActive && (playbackPaused || scenePhase != .active)
@@ -458,7 +466,11 @@ struct DanmakuOverlay: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .task(id: "\(vid)|\(source ?? "")|\(co.transitionSequence)") { await load() }
-        .onDisappear { layoutTask?.cancel(); layoutTask = nil }
+        .onDisappear {
+            layoutTask?.cancel(); layoutTask = nil
+            liveConnection?.cancel(); liveConnection = nil
+            liveFlushTask?.cancel(); liveFlushTask = nil
+        }
     }
 
     private var font: CGFloat { settings.fontPoints }
@@ -633,6 +645,43 @@ struct DanmakuOverlay: View {
 
         // Keep carryover in-flight layers alive during seamless auto-advance; only reset `raw`/`placed` for the new episode.
         raw = []; placed = []; parsedColors = []; colorKeys = []; layoutGeneration &+= 1; key = ""
+        liveConnection?.cancel(); liveConnection = nil
+        liveFlushTask?.cancel(); liveFlushTask = nil
+        liveBuffer = []
+        if let livePlatform, !liveRoomId.isEmpty {
+            settings.status = "正在连接\(livePlatform.title)弹幕…"
+            let targetVid = vid
+            let targetSeq = seq
+            liveConnection = LiveDanmaku.start(platform: livePlatform, roomId: liveRoomId, onMessage: { msg in
+                Task { @MainActor in
+                    guard self.vid == targetVid, self.co.transitionSequence == targetSeq else { return }
+                    self.liveBuffer.append(msg)
+                    if self.liveBuffer.count > 300 { self.liveBuffer.removeFirst(self.liveBuffer.count - 300) }
+                }
+            }, onStatus: { status in
+                Task { @MainActor in
+                    guard self.vid == targetVid, self.co.transitionSequence == targetSeq else { return }
+                    self.settings.status = status
+                }
+            })
+            // Flush buffered messages once a second so relayout stays cheap
+            // even in busy rooms.
+            liveFlushTask = Task { @MainActor in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard !Task.isCancelled, self.vid == targetVid, self.co.transitionSequence == targetSeq else { return }
+                    guard !self.liveBuffer.isEmpty else { continue }
+                    let stamp = self.co.time + 0.3
+                    let fresh = self.liveBuffer.map {
+                        HGDanmaku(time: stamp, text: $0.text, color: $0.colorHex)
+                    }
+                    self.liveBuffer = []
+                    self.raw = (self.raw + fresh).filter { $0.time > self.co.time - 180 }
+                    if self.raw.count > 800 { self.raw.removeFirst(self.raw.count - 800) }
+                }
+            }
+            return
+        }
         let r: HGDanmakuResult
         if let source {
             settings.status = "弹幕加载中…"

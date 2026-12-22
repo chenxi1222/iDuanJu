@@ -6,7 +6,7 @@ struct DramaSource: RawRepresentable, Hashable, Codable, Identifiable, Sendable 
     let rawValue: String
     init?(rawValue: String) {
         // "legado" / "telegram" stay decodable so legacy history/favorite entries load (and show as 已移除来源).
-        guard rawValue == "legado" || rawValue == "telegram" || Self.builtins.contains(where: { $0.rawValue == rawValue })
+        guard rawValue == "legado" || rawValue == "telegram" || rawValue == "live" || Self.builtins.contains(where: { $0.rawValue == rawValue })
                 || (rawValue.hasPrefix("p.") && rawValue.count > 2)
                 // Keep decoding legacy history/favorite entries cleanly without crashing.
                 || (rawValue.hasPrefix("cms.") && rawValue.count > 4)
@@ -17,6 +17,8 @@ struct DramaSource: RawRepresentable, Hashable, Codable, Identifiable, Sendable 
     private init(_ raw: String) { rawValue = raw }
 
     static let hongguo = DramaSource("hongguo")
+    /// Built-in 直播 tab (M3U playlist); not a browsable site source.
+    static let liveTV = DramaSource("live")
     static let huangguo = DramaSource("huangguo")
     static let jable = DramaSource("jable")
     static let missav = DramaSource("missav")
@@ -40,6 +42,7 @@ struct DramaSource: RawRepresentable, Hashable, Codable, Identifiable, Sendable 
     var label: String {
         switch self {
         case .hongguo: "红果短剧"
+        case .liveTV: "直播"
         case .huangguo: "黄果短剧"
         case .jable: "Jable"
         case .missav: "MissAV"

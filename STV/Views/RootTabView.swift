@@ -48,9 +48,9 @@ struct RootTabView: View {
     @State private var outgoingTab: Int = -1
     @State private var tabDirection: CGFloat = 0
     @State private var mountedTabs: Set<Int>
-    @State private var paths = [NavigationPath(), NavigationPath(), NavigationPath(), NavigationPath(), NavigationPath(), NavigationPath(), NavigationPath()]
-    @State private var atRoot = Array(repeating: true, count: 7)
-    @State private var scrollTopTick = Array(repeating: 0, count: 7)
+    @State private var paths = Array(repeating: NavigationPath(), count: 8)
+    @State private var atRoot = Array(repeating: true, count: 8)
+    @State private var scrollTopTick = Array(repeating: 0, count: 8)
     @State private var forceExpandDock = false
     @State private var forceExpandDockTask: Task<Void, Never>?
     @State private var stableViewportSize: CGSize = .zero
@@ -61,12 +61,13 @@ struct RootTabView: View {
     static let profileTabId = 4
     static let searchTabId = 5
     static let novelTabId = 6
+    static let liveTabId = 7
 
     static func defaultTitle(for key: String) -> String {
         switch key {
         case "home": return "首页"
-        case "discover": return "找剧"
         case "manga": return "漫画"
+        case "live": return "直播"
         case "profile": return "我的"
         default: return key
         }
@@ -78,8 +79,8 @@ struct RootTabView: View {
     ) -> [TabItem] {
         let catalog: [String: (id: Int, title: String, symbol: String, glyph: YMTabGlyph?)] = [
             "home": (0, "首页", "house.fill", .home),
-            "discover": (2, "找剧", "square.grid.2x2.fill", .discover),
             "manga": (mangaTabId, "漫画", "books.vertical.fill", nil),
+            "live": (liveTabId, "直播", "play.tv.fill", nil),
             "profile": (profileTabId, "我的", "person.crop.circle.fill", .profile),
         ]
         let orderedKeys = SourceGate.orderedBottomTabKeys(savedOrder: order)
@@ -104,7 +105,7 @@ struct RootTabView: View {
         let initial: Int
         if env["STV_HOME_TAB"] == "manga" || env["STV_HOME_SRC"] == "manga" {
             initial = Self.mangaTabId
-        } else if let raw = env["STV_TAB"], let idx = Int(raw), [0, Self.mangaTabId, 2, Self.profileTabId, Self.searchTabId].contains(idx) {
+        } else if let raw = env["STV_TAB"], let idx = Int(raw), [0, Self.mangaTabId, Self.liveTabId, Self.profileTabId, Self.searchTabId].contains(idx) {
             initial = idx
         } else {
             initial = 0
@@ -243,8 +244,8 @@ struct RootTabView: View {
         ZStack {
             let railInset: CGFloat = metrics.useRail ? metrics.railWidth : 0
             tabSlot(0, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { HomeView() }
-            tabSlot(2, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { CategoryView() }
             tabSlot(Self.mangaTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { MangaHomeView() }
+            tabSlot(Self.liveTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { LiveHomeView() }
             tabSlot(Self.profileTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { ProfileView() }
             tabSlot(Self.searchTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { SearchView() }
         }
@@ -308,8 +309,8 @@ struct RootTabView: View {
     private func nativeTabRootContent(_ idx: Int) -> some View {
         switch idx {
         case 0: HomeView()
-        case 2: CategoryView()
         case Self.mangaTabId: MangaHomeView()
+        case Self.liveTabId: LiveHomeView()
         case Self.profileTabId: ProfileView()
         default: SearchView()
         }

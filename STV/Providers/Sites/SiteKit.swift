@@ -23,6 +23,7 @@ extension DramaSource {
     }
     /// Hidden until enabled in 片源管理 (and optionally behind Face ID).
     var isAdult: Bool {
+        if self == .liveTV { return false }
         if let p = pluginID { return PluginStore.snapshot(p)?.manifest.adult ?? true }
         return isLongVideo
     }
@@ -35,12 +36,13 @@ extension DramaSource {
     /// MissAV exposes resolutions of one stream (画质); live plugins expose 直播线路; others expose alternative servers (播放源).
     var streamSectionTitle: String {
         if self == .missav { return "画质" }
-        if isLivePlugin { return "直播线路" }
+        if isLivePlugin || self == .liveTV { return "直播线路" }
         return "播放源"
     }
     var siteHost: String {
         switch self {
         case .hongguo: "hongguo"
+        case .liveTV: "live"
         case .huangguo: "huangguo"
         case .jable: "jable.tv"
         case .missav: "missav.ai"

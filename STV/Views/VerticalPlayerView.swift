@@ -531,7 +531,9 @@ struct PlayerScreen: View {
             laneTop: r.top,
             laneCount: r.rows,
             previewActive: previewActive,
-            playbackPaused: co.paused || co.waitingForMedia || co.pipActive
+            playbackPaused: co.paused || co.waitingForMedia || co.pipActive,
+            livePlatform: Self.livePlatform(seriesId: series.seriesId),
+            liveRoomId: vid
         )
             .onAppear { if ins.top > stableSafeTop { stableSafeTop = ins.top } }
             .compatOnChange(of: ins.top) { newTop in if newTop > stableSafeTop { stableSafeTop = newTop } }
@@ -545,6 +547,13 @@ struct PlayerScreen: View {
                     .accessibilityValue("top=\(Int(r.top)) rows=\(r.rows) limit=\(Int(r.bottomLimit))")
                     .allowsHitTesting(false)
             }
+    }
+
+    /// Platform live series encode the platform in the series id
+    /// ("platform-douyu" etc.); episode vid is the platform room id.
+    private static func livePlatform(seriesId: String) -> LivePlatformKind? {
+        guard seriesId.hasPrefix("platform-") else { return nil }
+        return LivePlatformKind(rawValue: String(seriesId.dropFirst("platform-".count)))
     }
 
     // MARK: Episode feed
@@ -710,6 +719,7 @@ struct PlayerScreen: View {
     }
 
     private var danmakuAvailable: Bool {
+        if Self.livePlatform(seriesId: series.seriesId) != nil { return true }
         if series.source == .hongguo { return true }
         if co.current.flatMap { co.danmakuURL[$0] } != nil { return true }
         if let p = series.source.pluginID {
@@ -1251,7 +1261,7 @@ struct PlayerScreen: View {
         }
         if co.isLive {
             let count = co.streams[i]?.count ?? 1
-            return [
+            var liveActions: [PlayerAction] = [
                 channels, guide,
                 PlayerAction(id: "player.quality", a11y: "线路", symbol: "antenna.radiowaves.left.and.right", title: "线路",
                              value: count > 1 ? "\(count)" : nil, active: panel == .quality) { toggle(.quality) },
@@ -1260,6 +1270,15 @@ struct PlayerScreen: View {
                 },
                 track,
             ]
+            if Self.livePlatform(seriesId: series.seriesId) != nil {
+                liveActions.append(PlayerAction(
+                    id: "player.danmaku", a11y: danmaku.enabled ? "关闭弹幕" : "开启弹幕",
+                    symbol: "text.bubble", title: "弹幕",
+                    value: danmaku.enabled ? "开" : "关", accent: danmaku.enabled) {
+                    danmaku.enabled.toggle(); flashChrome()
+                })
+            }
+            return liveActions
         }
         let rate = SpeedPopover.label(co.playbackRate)
         let dmOK = danmakuAvailable

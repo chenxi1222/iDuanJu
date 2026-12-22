@@ -1,0 +1,261 @@
+import SwiftUI
+
+/// One platform tab （斗鱼/虎牙）: live-fetched categories and
+/// rooms, paged, searchable. Play URLs are resolved on tap because the
+/// signed addresses expire within minutes.
+struct LivePlatformView: View {
+    let platform: LivePlatformKind
+    /// Search keyword submitted from the shared top search pill.
+    let searchQuery: String
+    let searchNonce: Int
+
+    @State private var categories: [LiveCategoryItem] = []
+    @State private var selectedCategory: LiveCategoryItem?
+    @State private var rooms: [LiveRoomItem] = []
+    @State private var page = 1
+    @State private var hasMore = false
+    @State private var loading = false
+    @State private var loadingMore = false
+    @State private var error: String?
+    @State private var activeSearch = ""
+    @State private var playing: LiveRoomItem?
+    @State private var loadedOnce = false
+
+    private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                categoryChips
+                if loading && rooms.isEmpty {
+                    DSLoading(label: "正在拉取\(platform.title)直播间…").padding(.top, 50)
+                } else if let error, rooms.isEmpty {
+                    DSEmptyState("直播间拉取失败", systemImage: "antenna.radiowaves.left.and.right",
+                                 message: error, actionTitle: "重试") { Task { await reload() } }
+                        .padding(.top, 50)
+                } else if rooms.isEmpty {
+                    DSEmptyState(activeSearch.isEmpty ? "暂无直播间" : "没有搜到直播间",
+                                 systemImage: "tv.slash",
+                                 message: activeSearch.isEmpty ? "换个分类看看，或下拉刷新。" : "换个关键词试试。")
+                        .padding(.top, 50)
+                } else {
+                    if let error {
+                        Text(error).dsFont(13, relativeTo: .footnote)
+                            .foregroundStyle(STVTheme.accentWarm).padding(.horizontal, 16)
+                    }
+                    LazyVGrid(columns: columns, spacing: 16) {
+                        ForEach(rooms) { room in
+                            Button { playing = room } label: { roomCard(room) }
+                                .buttonStyle(PressScale(scale: 0.98))
+                                .accessibilityIdentifier("live.\(platform.rawValue).room.\(room.roomId)")
+                                .onAppear {
+                                    if room.id == rooms.last?.id { Task { await loadMore() } }
+                                }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    if loadingMore {
+                        DSLoading(label: "加载更多…").padding(.vertical, 8)
+                    }
+                }
+            }
+            .padding(.top, 4).padding(.bottom, 24)
+            .compatScrollContent()
+        }
+        .scrollIndicators(.hidden)
+        .refreshable { await reload() }
+        .task {
+            if !loadedOnce {
+                loadedOnce = true
+                await loadCategories()
+                await reload()
+            }
+        }
+        .compatOnChange(of: searchNonce) { _ in
+            Task { await runSearch() }
+        }
+        .navigationDestination(item: $playing) { room in
+            LivePlatformPlayerView(platform: platform, rooms: rooms, start: room)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("live.platform.\(platform.rawValue)")
+    }
+
+    private var categoryChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 8) {
+                GlassChip(title: "推荐", selected: selectedCategory == nil && activeSearch.isEmpty) {
+                    selectedCategory = nil
+                    activeSearch = ""
+                    Task { await reload() }
+                }
+                ForEach(categories) { cat in
+                    GlassChip(title: cat.name, selected: selectedCategory?.id == cat.id && activeSearch.isEmpty) {
+                        selectedCategory = cat
+                        activeSearch = ""
+                        Task { await reload() }
+                    }
+                }
+            }.padding(.horizontal, 16)
+        }
+        .frame(height: 34)
+        .compatScrollBounceBasedOnSize(axes: .horizontal)
+    }
+
+    private func roomCard(_ room: LiveRoomItem) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ZStack(alignment: .bottomLeading) {
+                Group {
+                    if room.cover.isEmpty {
+                        Image(systemName: "play.tv").font(.system(size: 26))
+                            .foregroundStyle(STVTheme.tertiary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        CoverView(url: room.cover, corner: 10, maxPixelSize: CoverPixels.wide)
+                    }
+                }
+                .aspectRatio(16.0 / 9.0, contentMode: .fill)
+                .frame(maxWidth: .infinity)
+                .background(STVTheme.elevated.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .clipped()
+                if room.online > 0 {
+                    Text(Self.heatText(room.online))
+                        .dsFont(11, .semibold, relativeTo: .caption)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(.black.opacity(0.55), in: Capsule())
+                        .padding(6)
+                }
+            }
+            Text(room.title.isEmpty ? room.anchor : room.title)
+                .dsFont(14, .medium, relativeTo: .body)
+                .foregroundStyle(STVTheme.text).lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 4) {
+                Text(room.anchor).lineLimit(1)
+                if !room.category.isEmpty {
+                    Text("·").foregroundStyle(STVTheme.tertiary)
+                    Text(room.category).lineLimit(1)
+                }
+            }
+            .dsFont(12, relativeTo: .caption)
+            .foregroundStyle(STVTheme.secondary)
+        }
+        .contentShape(Rectangle())
+    }
+
+    static func heatText(_ v: Int64) -> String {
+        if v >= 100_000_000 { return String(format: "%.1f亿", Double(v) / 100_000_000) }
+        if v >= 10_000 { return String(format: "%.1f万", Double(v) / 10_000) }
+        return "\(v)"
+    }
+
+    // MARK: - Data (always live from the platform API)
+
+    private func fetchRooms(page: Int) async throws -> (rooms: [LiveRoomItem], hasMore: Bool) {
+        if !activeSearch.isEmpty {
+            switch platform {
+            case .douyu: return try await DouyuLive.search(activeSearch, page: page)
+            case .huya: return try await HuyaLive.search(activeSearch, page: page)
+            }
+        }
+        switch platform {
+        case .douyu: return try await DouyuLive.rooms(category: selectedCategory, page: page)
+        case .huya: return try await HuyaLive.rooms(category: selectedCategory, page: page)
+        }
+    }
+
+    private func loadCategories() async {
+        do {
+            switch platform {
+            case .douyu: categories = try await DouyuLive.categories()
+            case .huya: categories = try await HuyaLive.categories()
+            }
+        } catch {
+            // Categories are an enhancement; 推荐 still works without them.
+            categories = []
+        }
+    }
+
+    private func reload() async {
+        if loading { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let result = try await fetchRooms(page: 1)
+            rooms = result.rooms
+            hasMore = result.hasMore
+            page = 1
+            error = nil
+        } catch is CancellationError {
+        } catch {
+            self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    private func loadMore() async {
+        guard hasMore, !loading, !loadingMore else { return }
+        loadingMore = true
+        defer { loadingMore = false }
+        do {
+            let result = try await fetchRooms(page: page + 1)
+            let known = Set(rooms.map(\.id))
+            rooms += result.rooms.filter { !known.contains($0.id) }
+            hasMore = result.hasMore && !result.rooms.isEmpty
+            page += 1
+        } catch {
+            hasMore = false
+        }
+    }
+
+    private func runSearch() async {
+        let kw = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        activeSearch = kw
+        if kw.isEmpty { selectedCategory = nil }
+        await reload()
+    }
+}
+
+/// Plays a platform room in the app player. The current room list becomes the
+/// live channel list; each channel resolves its signed play URL on demand.
+private struct LivePlatformPlayerView: View {
+    let platform: LivePlatformKind
+    let rooms: [LiveRoomItem]
+    let start: LiveRoomItem
+
+    var body: some View {
+        let series = HGSeries(source: .liveTV, seriesId: "platform-\(platform.rawValue)",
+                              title: "\(platform.title)直播", cover: start.cover,
+                              orientation: "landscape")
+        let episodes = rooms.enumerated().map { i, room in
+            HGEpisode(ep: i + 1, vid: room.roomId, duration: 0,
+                      title: room.title.isEmpty ? room.anchor : room.title,
+                      page: room.category, media: Self.logoJSON(room.cover))
+        }
+        var detail = HGSeriesDetail(source: .liveTV, seriesId: series.seriesId,
+                                    title: "\(platform.title)直播", cover: start.cover,
+                                    author: nil, actors: [], onlineTime: 0,
+                                    totalEps: episodes.count, episodes: episodes,
+                                    episodeLabel: "共\(episodes.count)个直播间")
+        detail.isLive = true
+        let list = rooms
+        let kind = platform
+        let startIndex = rooms.firstIndex(where: { $0.id == start.id }) ?? 0
+        return PlayerScreen(series: series, startIndex: startIndex, detail: detail, resolve: { i in
+            guard list.indices.contains(i) else { throw LivePlatformError("直播间不存在") }
+            let stream: LivePlayStream
+            switch kind {
+            case .douyu: stream = try await DouyuLive.playStream(roomId: list[i].roomId)
+            case .huya: stream = try await HuyaLive.playStream(roomId: list[i].roomId)
+            }
+            return .remote(stream.url, stream.headers)
+        })
+    }
+
+    private static func logoJSON(_ logo: String) -> String? {
+        guard !logo.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: ["logo": logo]),
+              let s = String(data: data, encoding: .utf8) else { return nil }
+        return s
+    }
+}
