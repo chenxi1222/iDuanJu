@@ -60,13 +60,61 @@ enum AppAppearanceMode: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
+
+/// User-selectable theme color (native reimplementation of the IDJTheme tweak):
+/// index persisted under `idj.themeColorIndex`; 0 keeps the original olive/lime identity.
+struct ThemeColorOption: Identifiable {
+    let index: Int
+    let name: String
+    let light: (Double, Double, Double)
+    let dark: (Double, Double, Double)
+    var id: Int { index }
+    var swatch: Color {
+        Color(UIColor { trait in
+            let c = trait.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: c.0, green: c.1, blue: c.2, alpha: 1)
+        })
+    }
+    static let all: [ThemeColorOption] = [
+        .init(index: 0, name: "默认绿", light: (0.310, 0.420, 0.000), dark: (0.784, 0.961, 0.259)),
+        .init(index: 1, name: "蓝色", light: (0.000, 0.350, 0.850), dark: (0.350, 0.650, 1.000)),
+        .init(index: 2, name: "紫色", light: (0.450, 0.250, 0.850), dark: (0.700, 0.550, 1.000)),
+        .init(index: 3, name: "橙色", light: (0.900, 0.450, 0.050), dark: (1.000, 0.650, 0.300)),
+        .init(index: 4, name: "粉色", light: (0.900, 0.250, 0.550), dark: (1.000, 0.500, 0.750)),
+        .init(index: 5, name: "红色", light: (0.850, 0.150, 0.150), dark: (1.000, 0.450, 0.450)),
+        .init(index: 6, name: "青色", light: (0.000, 0.550, 0.550), dark: (0.300, 0.850, 0.850)),
+    ]
+    static func option(_ index: Int) -> ThemeColorOption {
+        all.first { $0.index == index } ?? all[0]
+    }
+}
+
 @MainActor
 final class AppThemeStore: ObservableObject {
     static let shared = AppThemeStore()
     static let visualKey = "stv.theme.visual"
     static let appearanceKey = "stv.theme.appearance"
+    static let themeColorKey = "idj.themeColorIndex"
+    static let systemBackgroundKey = "idj.systemBackground"
 
     nonisolated(unsafe) static var currentVisualTheme: AppVisualTheme = AppVisualTheme.platformDefault
+    /// Mirrors of the published values for nonisolated palette reads in STVTheme.
+    nonisolated(unsafe) static var currentThemeColorIndex: Int = 0
+    nonisolated(unsafe) static var currentSystemBackground: Bool = false
+
+    @Published var themeColorIndex: Int {
+        didSet {
+            Self.currentThemeColorIndex = themeColorIndex
+            UserDefaults.standard.set(themeColorIndex, forKey: Self.themeColorKey)
+        }
+    }
+
+    @Published var systemBackground: Bool {
+        didSet {
+            Self.currentSystemBackground = systemBackground
+            UserDefaults.standard.set(systemBackground, forKey: Self.systemBackgroundKey)
+        }
+    }
 
     @Published var visualTheme: AppVisualTheme {
         didSet {
@@ -88,7 +136,11 @@ final class AppThemeStore: ObservableObject {
         let savedAppearance = d.string(forKey: Self.appearanceKey).flatMap(AppAppearanceMode.init(rawValue:)) ?? .system
         self.visualTheme = savedVisual
         self.appearance = savedAppearance
+        self.themeColorIndex = ThemeColorOption.option(d.integer(forKey: Self.themeColorKey)).index
+        self.systemBackground = d.bool(forKey: Self.systemBackgroundKey)
         Self.currentVisualTheme = savedVisual
+        Self.currentThemeColorIndex = self.themeColorIndex
+        Self.currentSystemBackground = self.systemBackground
     }
 
     func reloadFromDefaults() {
@@ -97,6 +149,10 @@ final class AppThemeStore: ObservableObject {
         let a = d.string(forKey: Self.appearanceKey).flatMap(AppAppearanceMode.init(rawValue:)) ?? .system
         if visualTheme != v { visualTheme = v }
         if appearance != a { appearance = a }
+        let idx = ThemeColorOption.option(d.integer(forKey: Self.themeColorKey)).index
+        if themeColorIndex != idx { themeColorIndex = idx }
+        let sysBg = d.bool(forKey: Self.systemBackgroundKey)
+        if systemBackground != sysBg { systemBackground = sysBg }
     }
 }
 
@@ -115,12 +171,26 @@ extension EnvironmentValues {
 enum STVTheme {
     static var isLiquidGlass: Bool { AppThemeStore.currentVisualTheme == .liquidGlass }
 
-    static let bg = adaptive(light: (0.965, 0.961, 0.945), dark: (0.039, 0.039, 0.047))
+    /// Page background: system background when `idj.systemBackground` is on, otherwise the
+    /// warm-paper/obsidian base lightly tinted by the selected theme color.
+    static var bg: Color {
+        if AppThemeStore.currentSystemBackground { return Color(UIColor.systemBackground) }
+        let o = ThemeColorOption.option(AppThemeStore.currentThemeColorIndex)
+        return Color(UIColor { trait in
+            let dark = trait.userInterfaceStyle == .dark
+            let base: (Double, Double, Double) = dark ? (0.039, 0.039, 0.047) : (0.965, 0.961, 0.945)
+            let c = dark ? o.dark : o.light
+            let k = dark ? 0.08 : 0.06
+            return UIColor(red: base.0 + (c.0 - base.0) * k,
+                           green: base.1 + (c.1 - base.1) * k,
+                           blue: base.2 + (c.2 - base.2) * k, alpha: 1)
+        })
+    }
     static let surface = adaptive(light: (1, 1, 1), dark: (0.078, 0.078, 0.094))
     static let elevated = adaptive(light: (0.922, 0.918, 0.902), dark: (0.149, 0.153, 0.176))
     static let text = adaptive(light: (0.078, 0.078, 0.086), dark: (0.957, 0.957, 0.965))
     static let secondary = adaptive(light: (0.392, 0.400, 0.431), dark: (0.604, 0.612, 0.651))
-    static let accent = adaptive(light: (0.310, 0.420, 0.000), dark: (0.784, 0.961, 0.259))
+    static var accent: Color { ThemeColorOption.option(AppThemeStore.currentThemeColorIndex).swatch }
     static let accentWarm = adaptive(light: (0.835, 0.522, 0.078), dark: (0.949, 0.710, 0.361))
 
     // MARK: Unified editorial tokens (shared with Yimeng palette — crisp obsidian/cream + acid lime/olive)
@@ -131,10 +201,17 @@ enum STVTheme {
     static let glassBorder = rgba(light: (20, 20, 22, 0.11), dark: (255, 255, 255, 0.13))
     /// 1 px separators between rows / around the segmented track.
     static let hairline = rgba(light: (20, 20, 22, 0.09), dark: (255, 255, 255, 0.10))
-    static let accentSoft = rgba(light: (79, 107, 0, 0.11), dark: (200, 245, 66, 0.15))
-    static let accentLine = rgba(light: (79, 107, 0, 0.36), dark: (200, 245, 66, 0.44))
-    /// Text / icon on a solid accent fill.
-    static let onAccent = rgba(light: (255, 255, 255, 1), dark: (10, 10, 12, 1))
+    static var accentSoft: Color { accent.opacity(0.13) }
+    static var accentLine: Color { accent.opacity(0.40) }
+    /// Text / icon on a solid accent fill (dark text only on bright dark-mode accents like lime).
+    static var onAccent: Color {
+        let o = ThemeColorOption.option(AppThemeStore.currentThemeColorIndex)
+        return Color(UIColor { trait in
+            if trait.userInterfaceStyle != .dark { return .white }
+            let lum = 0.299 * o.dark.0 + 0.587 * o.dark.1 + 0.114 * o.dark.2
+            return lum > 0.62 ? UIColor(red: 10 / 255, green: 10 / 255, blue: 12 / 255, alpha: 1) : .white
+        })
+    }
     static let warmSoft = rgba(light: (213, 133, 20, 0.12), dark: (242, 181, 92, 0.15))
     static let ok = rgba(light: (30, 158, 87, 1), dark: (95, 208, 138, 1))
     static let okSoft = rgba(light: (30, 158, 87, 0.12), dark: (95, 208, 138, 0.14))
@@ -158,10 +235,8 @@ enum STVTheme {
     static let shadowThumb = rgba(light: (20, 20, 22, 0.10), dark: (0, 0, 0, 0))
     static let barShadow = rgba(light: (20, 20, 22, 0.12), dark: (0, 0, 0, 0.34))
     /// Top-of-page ambient glow (subtle editorial lime/olive tint on obsidian & warm cream).
-    static let ambientWarm = [rgba(light: (79, 107, 0, 0.09), dark: (200, 245, 66, 0.14)),
-                              rgba(light: (213, 185, 110, 0.05), dark: (110, 145, 48, 0.05))]
-    static let ambientCool = [rgba(light: (79, 107, 0, 0.08), dark: (160, 210, 80, 0.12)),
-                              rgba(light: (79, 107, 0, 0.03), dark: (70, 100, 50, 0.04))]
+    static var ambientWarm: [Color] { [accent.opacity(0.11), accentWarm.opacity(0.05)] }
+    static var ambientCool: [Color] { [accent.opacity(0.10), accent.opacity(0.04)] }
     /// Yimeng heart pink for favorites and destructive badges.
     static let favorite = rgba(light: (230, 57, 132, 1), dark: (255, 95, 168, 1))
     static let favoriteSoft = rgba(light: (230, 57, 132, 0.11), dark: (255, 95, 168, 0.17))

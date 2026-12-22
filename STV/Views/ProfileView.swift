@@ -373,11 +373,68 @@ private struct ProfileAppearanceSection: View {
                     label: \.title,
                     idPrefix: "profile.appearance"
                 )
+
+                Divider().overlay(STVTheme.hairline)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("主题色")
+                        .dsFont(13, .semibold, relativeTo: .footnote)
+                        .foregroundStyle(STVTheme.secondary)
+                    HStack(spacing: 0) {
+                        ForEach(ThemeColorOption.all) { option in
+                            themeColorSwatch(option)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    Toggle(isOn: $theme.systemBackground) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("系统背景")
+                                .dsFont(14, .semibold, relativeTo: .subheadline)
+                                .foregroundStyle(STVTheme.text)
+                            Text("开：使用系统背景色；关：背景带主题色调")
+                                .dsFont(12, relativeTo: .caption)
+                                .foregroundStyle(STVTheme.secondary)
+                        }
+                    }
+                    .tint(STVTheme.accent)
+                }
             }
             .padding(14)
             .dsCard(20)
             .padding(.horizontal, 16)
         }
+    }
+
+
+    private func themeColorSwatch(_ option: ThemeColorOption) -> some View {
+        let on = theme.themeColorIndex == option.index
+        return Button {
+            guard !on else { return }
+            DS.tick()
+            withAnimation(DS.motion(DS.select, reduce: reduceMotion)) {
+                theme.themeColorIndex = option.index
+            }
+        } label: {
+            VStack(spacing: 5) {
+                ZStack {
+                    Circle().fill(option.swatch).frame(width: 34, height: 34)
+                    if on {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.35), radius: 2)
+                    }
+                }
+                .overlay(Circle().strokeBorder(on ? STVTheme.accent : STVTheme.hairline, lineWidth: on ? 2 : 1))
+                Text(option.name)
+                    .font(.system(size: 11, weight: on ? .bold : .regular))
+                    .foregroundStyle(on ? STVTheme.accent : STVTheme.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("主题色 \(option.name)")
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private func themeTile(_ option: AppVisualTheme) -> some View {
