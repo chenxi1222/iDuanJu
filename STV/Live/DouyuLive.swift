@@ -184,7 +184,10 @@ enum DouyuLive {
 
     // MARK: - 播放
 
-    /// 取最高画质档的 HTTP-FLV 流；线路逐条尝试，全部失败才抛错。
+    /// 取最高画质档的 HTTP-FLV 流。多线路候选轮换（与虎牙一致）：
+    /// cdnsWithName 全部线路（scdn 排最后）逐条取流成候选，同一房间
+    /// 连续解析（自动失败重解析 / 手动点重试）取下一条，间隔超过
+    /// 10 分钟从第一条重新开始。自动切线由播放器 Failover 触发重解析。
     static func playStream(roomId: String) async throws -> LivePlayStream {
         let rid = roomId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rid.isEmpty else { throw LivePlatformError("斗鱼房间号无效") }
@@ -202,7 +205,8 @@ enum DouyuLive {
         try checkError(info, fallback: "斗鱼取流失败，房间可能未开播")
         let data = liveDict(info["data"])
 
-        // 线路：scdn 开头的排最后（原版经验，稳定性较差）。
+        // 线路：scdn 开头的排最后（原版经验，稳定性较差）；按 cdn
+        // 代码去重，保留显示名拼进画质名方便手动切换时辨认。
         let cdnItems = liveArray(data["cdnsWithName"])
         let normalCdns = cdnItems.filter {
             !liveStr($0["cdn"]).lowercased().hasPrefix("scdn")
@@ -210,10 +214,15 @@ enum DouyuLive {
         let scdnCdns = cdnItems.filter {
             liveStr($0["cdn"]).lowercased().hasPrefix("scdn")
         }
-        var cdns = (normalCdns + scdnCdns)
-            .map { liveStr($0["cdn"]) }
-            .filter { !$0.isEmpty }
-        if cdns.isEmpty { cdns = [""] }
+        var seenCdns = Set<String>()
+        var cdns: [(code: String, name: String)] = []
+        for item in normalCdns + scdnCdns {
+            let code = liveStr(item["cdn"])
+            guard !code.isEmpty, seenCdns.insert(code).inserted else { continue }
+            let name = liveStr(item["name"])
+            cdns.append((code, name.isEmpty ? code : name))
+        }
+        if cdns.isEmpty { cdns = [("", "默认线路")] }
 
         // 画质：按 bit 降序取最高档；没有档位信息时 rate=-1 即最高画质。
         let rates = liveArray(data["multirates"])
@@ -230,45 +239,96 @@ enum DouyuLive {
             qualityName = "最高画质"
         }
 
-        // 第二步：逐条线路取流。签名约 10 分钟失效，每次取流前重新签名。
-        var lastError: Error?
-        for cdn in cdns {
-            do {
-                let freshSigned = try await sign(roomId: rid, did: did)
-                let json = try await LiveHTTP.postForm(
-                    url: playURL,
-                    headers: headers,
-                    form: "\(freshSigned)&cdn=\(cdn)&rate=\(rate)"
-                )
-                try checkError(json, fallback: "斗鱼取流失败，房间可能未开播")
-                let playData = liveDict(json["data"])
-                let base = liveStr(playData["rtmp_url"])
-                let path = htmlUnescape(liveStr(playData["rtmp_live"]))
-                guard !base.isEmpty, !path.isEmpty else {
-                    throw LivePlatformError("斗鱼未返回播放地址，房间可能未开播")
+        // 第二步：全部线路并发取流成候选（签名约 10 分钟失效，
+        // 每条取流前重新签名），按线路顺序轮换返回一条。
+        let fetched = await withTaskGroup(
+            of: (Int, LivePlayStream?, String?).self
+        ) { group in
+            for (index, cdn) in cdns.enumerated() {
+                group.addTask {
+                    do {
+                        let stream = try await fetchStream(
+                            roomId: rid, did: did, headers: headers,
+                            playURL: playURL, cdn: cdn, rate: rate,
+                            qualityName: qualityName
+                        )
+                        return (index, stream, nil)
+                    } catch {
+                        return (index, nil, error.localizedDescription)
+                    }
                 }
-                var urlString = base.hasSuffix("/") ? base + path : base + "/" + path
-                // ws 线路的 expire=300 会让地址很快失效，改成不过期。
-                if urlString.contains("expire=300"), urlString.contains("fcdn=ws") {
-                    urlString += urlString.contains("?") ? "&expire=0" : "?expire=0"
-                }
-                guard let url = URL(string: urlString) else {
-                    throw LivePlatformError("斗鱼播放地址无效")
-                }
-                return LivePlayStream(
-                    url: url,
-                    headers: baseHeaders(),
-                    qualityName: qualityName
-                )
-            } catch {
-                lastError = error
-                continue
             }
+            var results: [(Int, LivePlayStream?, String?)] = []
+            for await result in group { results.append(result) }
+            return results.sorted { $0.0 < $1.0 }
+        }
+        var candidates: [LivePlayStream] = []
+        var seenURLs = Set<String>()
+        var lastError: Error?
+        for (_, stream, errorMessage) in fetched {
+            if let stream {
+                if seenURLs.insert(stream.url.absoluteString).inserted {
+                    candidates.append(stream)
+                }
+            } else if let errorMessage {
+                lastError = LivePlatformError(errorMessage)
+            }
+        }
+        if !candidates.isEmpty {
+            let index = nextCandidateIndex(roomId: rid, count: candidates.count)
+            return candidates[index]
         }
         if let lastError {
             throw lastError
         }
         throw LivePlatformError("斗鱼取流失败，所有线路均不可用")
+    }
+
+    /// 单条线路取流：重新签名后按 cdn 代码请求播放地址。
+    private static func fetchStream(
+        roomId: String, did: String, headers: [String: String],
+        playURL: String, cdn: (code: String, name: String),
+        rate: String, qualityName: String
+    ) async throws -> LivePlayStream {
+        let freshSigned = try await sign(roomId: roomId, did: did)
+        let json = try await LiveHTTP.postForm(
+            url: playURL,
+            headers: headers,
+            form: "\(freshSigned)&cdn=\(cdn.code)&rate=\(rate)"
+        )
+        try checkError(json, fallback: "斗鱼取流失败，房间可能未开播")
+        let playData = liveDict(json["data"])
+        let base = liveStr(playData["rtmp_url"])
+        let path = htmlUnescape(liveStr(playData["rtmp_live"]))
+        guard !base.isEmpty, !path.isEmpty else {
+            throw LivePlatformError("斗鱼未返回播放地址，房间可能未开播")
+        }
+        var urlString = base.hasSuffix("/") ? base + path : base + "/" + path
+        // ws 线路的 expire=300 会让地址很快失效，改成不过期。
+        if urlString.contains("expire=300"), urlString.contains("fcdn=ws") {
+            urlString += urlString.contains("?") ? "&expire=0" : "?expire=0"
+        }
+        guard let url = URL(string: urlString) else {
+            throw LivePlatformError("斗鱼播放地址无效")
+        }
+        return LivePlayStream(
+            url: url,
+            headers: baseHeaders(),
+            qualityName: "\(qualityName) · \(cdn.name)"
+        )
+    }
+
+    /// 同一房间连续解析时轮换候选线路（自动切线/手动重试）；
+    /// 间隔超过 10 分钟视为重新进入，从第一条开始。
+    private static var candidateAttempts: [String: (count: Int, at: Date)] = [:]
+    private static func nextCandidateIndex(roomId: String, count: Int) -> Int {
+        let now = Date()
+        var attempt = 0
+        if let prev = candidateAttempts[roomId], now.timeIntervalSince(prev.at) < 600 {
+            attempt = prev.count
+        }
+        candidateAttempts[roomId] = (count: attempt + 1, at: now)
+        return count > 0 ? attempt % count : 0
     }
 
     /// 本地生成的设备 id：32 位小写 hex，首次生成后存 UserDefaults 复用。
