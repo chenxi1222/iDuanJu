@@ -23,9 +23,13 @@ extension PlaybackCoordinator {
         } else { recoverInterruptedTransport = false }
         wantsPlayback = !value
         transportPaused = value
+        splitBrainPlayTicks = 0
         if value {
+            lastExplicitPauseAt = CACurrentMediaTime()
             pipRestoreGraceUntil = .distantPast
             continuePiP = false
+        } else {
+            lastExplicitPauseAt = 0
         }
         if value {
             engine.pause()
@@ -48,6 +52,9 @@ extension PlaybackCoordinator {
         startTimer()
         setPrefetchPaused(false)
         activateAudioSession()
+        lastExplicitPauseAt = 0
+        splitBrainPlayTicks = 0
+        if transportPaused { transportPaused = false }
         let rate = effectiveRate
         let recover = recoverInterruptedTransport
         recoverInterruptedTransport = false
@@ -71,8 +78,16 @@ extension PlaybackCoordinator {
     }
 
     func resumeIfRequested() {
-        guard wantsPlayback, !interrupted, readyIndex != nil, engine.isPaused else { return }
-        play()
+        guard wantsPlayback, !interrupted, readyIndex != nil else { return }
+        if engine.isPaused {
+            play()
+        } else {
+            startTimer()
+            if transportPaused && !engine.isWaiting {
+                transportPaused = false
+                publishNowPlaying()
+            }
+        }
     }
 
     func setMuted(_ on: Bool) {
@@ -223,6 +238,25 @@ extension PlaybackCoordinator {
         let stopped = engine.isPaused && !waiting
         if stopped != transportPaused { transportPaused = stopped }
         if waiting != waitingForMedia { waitingForMedia = waiting }
+        // Split-brain guard: if foreground inline playback is continuously advancing frames while
+        // coordinator pause flags stayed stuck (e.g. missed audio-interruption `.ended` or PiP restore race),
+        // reconcile back to playing after 2 consecutive ticks outside the fresh-pause grace window.
+        if !stopped, !waiting, !backgrounded, !pipActive, !restoringPiP,
+           current.flatMap({ errors[$0] }) == nil,
+           engine.hasRenderedFrame,
+           (!wantsPlayback || interrupted),
+           CACurrentMediaTime() - lastExplicitPauseAt > 0.8 {
+            splitBrainPlayTicks += 1
+            if splitBrainPlayTicks >= 2 {
+                splitBrainPlayTicks = 0
+                interrupted = false
+                wantsPlayback = true
+                if transportPaused { transportPaused = false }
+                publishNowPlaying()
+            }
+        } else {
+            splitBrainPlayTicks = 0
+        }
         if stopped && !wantsPlayback && seekHold == nil && seekTask == nil {
             pauseTimer()
             return

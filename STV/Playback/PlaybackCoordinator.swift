@@ -312,6 +312,10 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
     @Published var restoringPiP = false
     /// Short post-PiP-stop grace window so a late AVKit `rate = 0` notification right after restore cannot pause playback.
     var pipRestoreGraceUntil: Date = .distantPast
+    /// Monotonic timestamp of the latest explicit `setPaused(true)` / interruption pause.
+    var lastExplicitPauseAt: CFTimeInterval = 0
+    /// Consecutive 0.25s ticks where the engine actively played frames while coordinator flags stayed paused.
+    var splitBrainPlayTicks: Int = 0
     /// True if `didEnterBackground()` auto-paused before an automatic PiP start callback arrived.
     var pausedByBackground = false
     var backgrounded = false
@@ -515,6 +519,8 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
         interrupted = false
         recoverInterruptedTransport = false
         continuePiP = false
+        lastExplicitPauseAt = 0
+        splitBrainPlayTicks = 0
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
         prefetchTokens.values.forEach { LocalHLSProxy.shared.release($0) }
@@ -608,6 +614,10 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
         bypassProxy.removeAll()
         lineIndex = index
         if next != i { attempts[next] = attempts.removeValue(forKey: i) }
+        lastAdvanceWasAuto = false
+        lastTransitionKind = .manual
+        previousEpisodeDuration = 0
+        transitionSequence &+= 1
         current = next
         wantsPlayback = true
         activate(next)

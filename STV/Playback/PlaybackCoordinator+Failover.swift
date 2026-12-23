@@ -248,6 +248,9 @@ extension PlaybackCoordinator {
         guard readyIndex != nil, episodes.indices.contains(nextIndex), nextIndex == (current ?? -1) + 1, observer != nil else { return }
         let prevIndex = current ?? (nextIndex - 1)
         let prevDur = max(0, duration > 0 ? duration : (episodes.indices.contains(prevIndex) ? Double(episodes[prevIndex].duration) : 0))
+        previousEpisodeDuration = prevDur
+        lastAdvanceWasAuto = true
+        lastTransitionKind = .seamlessAuto
         transitionSequence &+= 1
         completeQueuedAdvance(to: nextIndex, autoAdvance: true, prevDuration: prevDur)
     }

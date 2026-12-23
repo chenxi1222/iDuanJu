@@ -121,12 +121,15 @@ extension PlaybackCoordinator {
             if !wasRestoring {
                 setPaused(true)
             } else {
-                pipRestoreGraceUntil = Date().addingTimeInterval(0.35)
+                pipRestoreGraceUntil = Date().addingTimeInterval(0.60)
+                if readyIndex != nil { startTimer() }
+                reconcileTransportStateOnForeground()
                 resumeIfRequested()
                 let token = activation
                 Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(250))
                     guard let self, self.activation == token, !self.backgrounded else { return }
+                    self.reconcileTransportStateOnForeground()
                     self.resumeIfRequested()
                 }
             }
@@ -160,11 +163,34 @@ extension PlaybackCoordinator {
         LocalHLSProxy.shared.ensureListeningAsync()
         engine.setBackgroundAudioOnly(false)
         if pip?.isPictureInPictureActive == true || pipActive {
-            pausedByBackground = false
+            // Preserve `pausedByBackground` for `didBecomeActive()` in case `didEnterBackground()` ran before
+            // automatic PiP started and `handlePiPWillStart()` never got a chance to restore `wantsPlayback`.
             continuePiP = false
             restoringPiP = true
             pipActive = false
             pip?.stopPictureInPicture()
+        }
+    }
+
+    /// Reconciles coordinator pause flags against the live engine on foreground / PiP return so the UI
+    /// cannot remain stuck showing ▶ while audio/video is actively playing.
+    func reconcileTransportStateOnForeground() {
+        guard !backgrounded, let cur = readyIndex, errors[cur] == nil else { return }
+        guard !engine.isPaused, !engine.isWaiting else { return }
+        startTimer()
+        if wantsPlayback && !interrupted {
+            if transportPaused {
+                transportPaused = false
+                publishNowPlaying()
+            }
+            return
+        }
+        if engine.hasRenderedFrame && CACurrentMediaTime() - lastExplicitPauseAt > 0.6 {
+            interrupted = false
+            wantsPlayback = true
+            transportPaused = false
+            splitBrainPlayTicks = 0
+            publishNowPlaying()
         }
     }
 
@@ -173,13 +199,15 @@ extension PlaybackCoordinator {
         LocalHLSProxy.shared.ensureListeningAsync()
         let shouldResumeFromBackground = pausedByBackground
         pausedByBackground = false
-        guard backgrounded else { return }
+        let wasBackgrounded = backgrounded
         backgrounded = false
-        audioSessionActive = false
-        continuePiP = false
-        if !pipActive {
-            engine.setPiPActive(false)
-            engine.setBackgroundAudioOnly(false)
+        if wasBackgrounded {
+            audioSessionActive = false
+            continuePiP = false
+            if !pipActive {
+                engine.setPiPActive(false)
+                engine.setBackgroundAudioOnly(false)
+            }
         }
         if readyIndex != nil { startTimer() }
         if pip?.isPictureInPictureActive == true {
@@ -191,24 +219,37 @@ extension PlaybackCoordinator {
             wantsPlayback = true
             transportPaused = false
         }
-        blackScreenSeconds = 0
-        surfaceRecoveryAttempted = false
-        if !pipActive, !restoringPiP, readyIndex != nil, !engine.isVideoSurfaceHealthy {
-            engine.recoverVideoSurface()
+        if wasBackgrounded {
+            blackScreenSeconds = 0
+            surfaceRecoveryAttempted = false
+            if !pipActive, !restoringPiP, readyIndex != nil, !engine.isVideoSurfaceHealthy {
+                engine.recoverVideoSurface()
+            }
         }
+        reconcileTransportStateOnForeground()
         // Keep `restoringPiP` intact if `willEnterForeground` / `restoreUserInterface` already started
         // stopping PiP; `pictureInPictureControllerDidStopPictureInPicture` will consume and clear it.
         resumeIfRequested()
+        guard wasBackgrounded || restoringPiP || shouldResumeFromBackground else { return }
         // Engine foreground restoration may itself be asynchronous. Reconcile once afterwards,
         // re-reading intent so a pause pressed in the meantime always wins.
         let token = activation
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
             guard let self, self.activation == token, !self.backgrounded else { return }
-            if self.restoringPiP, self.pip?.isPictureInPictureActive != true {
-                self.restoringPiP = false
-            }
+            self.reconcileTransportStateOnForeground()
             self.resumeIfRequested()
+        }
+        // Only clear a leaked `restoringPiP` after a generous window (2.5 s) so slow landscape PiP-stop
+        // animations never cause a late `handlePiPDidStop()` to misclassify restore as tapping X.
+        if restoringPiP {
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(2500))
+                guard let self, self.activation == token, !self.backgrounded else { return }
+                if self.restoringPiP, self.pip?.isPictureInPictureActive != true {
+                    self.restoringPiP = false
+                }
+            }
         }
     }
 
@@ -218,6 +259,9 @@ extension PlaybackCoordinator {
             audioSessionActive = false
             interrupted = true
             recoverInterruptedTransport = false
+            lastExplicitPauseAt = CACurrentMediaTime()
+            splitBrainPlayTicks = 0
+            engine.pause()
             save(force: true)
         } else {
             interrupted = false

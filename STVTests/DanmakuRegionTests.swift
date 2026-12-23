@@ -120,6 +120,27 @@ final class DanmakuRegionTests: XCTestCase {
             175.0,
             accuracy: 0.001
         )
+        // 1-frame wrap guard: if AVQueuePlayer/MPV already wrapped playhead to ~0.016s before transitionSequence bumped,
+        // nextStageOffset must still advance by previousEpisodeDuration instead of collapsing to currentOffset + 0.016.
+        XCTAssertEqual(
+            DanmakuVirtualStageMath.nextStageOffset(currentOffset: 90.0, lastRenderedStageTime: 90.016, previousEpisodeDuration: 62.0),
+            152.0,
+            accuracy: 0.001
+        )
+
+        // Status formatter preserves truncation notice alongside layout placement counts.
+        XCTAssertEqual(
+            DanmakuStatusFormatter.format(rawCount: 86, mergedCount: 72, placedCount: 68, merge: true, notice: "弹幕较多，仅载入前 86 条"),
+            "弹幕较多，仅载入前 86 条 · 合并后 72 条 · 上屏 68 条"
+        )
+        XCTAssertEqual(
+            DanmakuStatusFormatter.format(rawCount: 86, mergedCount: 86, placedCount: 80, merge: false, notice: ""),
+            "本集 86 条 · 上屏 80 条"
+        )
+        XCTAssertEqual(
+            DanmakuStatusFormatter.format(rawCount: 0, mergedCount: 0, placedCount: 0, merge: true, notice: "本集暂无弹幕"),
+            "本集暂无弹幕"
+        )
 
         // 2. Trailing lane tails capture live in-flight comments from ep N and ignore already-finished ones.
         let stageOffset = 90.0

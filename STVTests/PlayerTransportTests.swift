@@ -2,6 +2,7 @@ import XCTest
 import AVFoundation
 import AVKit
 import MediaPlayer
+import QuartzCore
 @testable import STV
 
 @MainActor final class PlayerTransportTests: XCTestCase {
@@ -167,6 +168,58 @@ import MediaPlayer
         co.handlePiPDidStop()
         XCTAssertTrue(co.paused, "closing PiP with X button must pause playback")
         XCTAssertTrue(e.isPaused)
+    }
+
+    func testForegroundAndPiPReturnNeverLeavesPausedUIWhileEngineIsPlaying() async throws {
+        let e = TestPlayerEngine()
+        let co = coordinator(e); defer { co.teardown() }
+        co.select(0); try await ready(co, 0)
+        XCTAssertFalse(co.paused)
+        XCTAssertFalse(e.isPaused)
+
+        // Case 1: didEnterBackground auto-paused before PiP started, then willEnterForeground runs before didBecomeActive.
+        // Previously `willEnterForeground()` cleared `pausedByBackground`, leaving `wantsPlayback == false` on return.
+        co.didEnterBackground()
+        XCTAssertTrue(co.pausedByBackground)
+        co.pipActive = true
+        e.isPaused = false
+        co.willEnterForeground()
+        co.didBecomeActive()
+        co.handlePiPDidStop()
+        XCTAssertFalse(co.paused, "willEnterForeground must preserve pausedByBackground so returning to app shows playing")
+        XCTAssertFalse(e.isPaused)
+
+        // Case 2: Slow PiP restore animation (> 400 ms before handlePiPDidStop arrives) must NOT be misclassified as tapping X.
+        co.handlePiPWillStart()
+        co.didEnterBackground()
+        co.willEnterForeground()
+        co.didBecomeActive()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(co.restoringPiP, "restoringPiP must survive past 400 ms until didStop arrives")
+        co.handlePiPDidStop()
+        XCTAssertFalse(co.paused, "late didStop after foreground restore must keep playback running")
+        XCTAssertFalse(e.isPaused)
+
+        // Case 3: Foreground-only PiP / Control Center return (`backgrounded == false`) with stale `transportPaused == true`
+        // while engine is already playing must reconcile `co.paused == false` and restart the tick timer.
+        co.transportPaused = true
+        co.pauseTimer()
+        XCTAssertTrue(co.paused)
+        co.didBecomeActive()
+        XCTAssertFalse(co.paused, "didBecomeActive must reconcile stale transportPaused even when backgrounded == false")
+        XCTAssertNotNil(co.timer)
+
+        // Case 4: Engine resumed playing in PiP / after dropped audio-interruption `.ended` while coordinator stayed paused.
+        co.setPaused(true)
+        co.lastExplicitPauseAt = CACurrentMediaTime() - 2.0
+        co.interrupted = true
+        co.didEnterBackground()
+        e.isPaused = false
+        e.renderedFrame = true
+        co.didBecomeActive()
+        XCTAssertFalse(co.paused, "actively playing engine on foreground return must reconcile stale paused/interrupted UI state")
+        XCTAssertTrue(co.wantsPlayback)
+        XCTAssertFalse(co.interrupted)
     }
 
     func testInterruptedIconShowsPausedAndOneExplicitPlayRecovers() async throws {
