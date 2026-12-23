@@ -1,6 +1,17 @@
 import SwiftUI
 
+/// One playable line of a channel, tagged with the source it came from
+/// (borrowed from June6699/dart_simple_live's AggregatedChannel/IptvLine:
+/// same-name channels across sources merge into one channel, many lines).
+struct LiveLine: Hashable {
+    let source: String
+    let url: String
+    let headers: [String: String]
+}
+
 /// One playable channel parsed from an extended-M3U playlist.
+/// `url`/`headers` are the primary (aptv) line; `lines` holds every line
+/// aggregated for this channel, primary first.
 struct LiveChannel: Identifiable, Hashable {
     let index: Int
     let name: String
@@ -9,6 +20,7 @@ struct LiveChannel: Identifiable, Hashable {
     let tvgName: String
     let url: String
     let headers: [String: String]
+    var lines: [LiveLine] = []
     var id: String { "\(index)|\(url)" }
 }
 
@@ -19,26 +31,86 @@ struct LiveChannel: Identifiable, Hashable {
 /// actually open and silently drops the rest: non-https, non-443 ports,
 /// credentials in the URL, and signed/expiring query parameters.
 enum LivePlaylist {
-    static let defaultURL = "https://iptv.445569.xyz/live.m3u"
-    static let urlDefaultsKey = "stv.live.playlistURL"
-    static let proxyTokenKey = "stv.live.proxyToken"
-    /// Domestic VPS relay for TV live (http sources + anti-leech headers).
-    /// Token is user-filled in settings, never hardcoded (public repo).
-    static let proxyBase = "http://119.91.32.82:9322"
-    static func proxied(_ raw: String, headers: [String: String] = [:]) -> URL? {
-        let token = UserDefaults.standard.string(forKey: proxyTokenKey) ?? ""
-        // https 且无防盗链头的频道直连：国内免费机出网带宽实测约
-        // 2.7 Mbps，低于央视等频道约 3.3 Mbps 码率，全走代理必卡；
-        // 代理只留给 http 源（ATS 拦截）和带头的源。
-        if raw.lowercased().hasPrefix("https://"), headers.isEmpty {
-            return URL(string: raw)
+    static let defaultURL = "https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u"
+
+    /// Backup-line sources borrowed from June6699/dart_simple_live's preset
+    /// pool. They only contribute extra lines for channels already in the
+    /// aptv list (same normalized name) — they never add channels, so the
+    /// list stays the clean 122 the user picked. Each source lists mirrors
+    /// in order (raw -> ghfast), first success wins.
+    static let backupSources: [(name: String, urls: [String])] = [
+        ("咪咕", [
+            "https://raw.githubusercontent.com/fanmingming/live/main/tv/m3u/itv.m3u",
+            "https://ghfast.top/https://raw.githubusercontent.com/fanmingming/live/main/tv/m3u/itv.m3u",
+        ]),
+        ("suxuang", [
+            "https://raw.githubusercontent.com/suxuang/myIPTV/main/ipv4.m3u",
+            "https://ghfast.top/https://raw.githubusercontent.com/suxuang/myIPTV/main/ipv4.m3u",
+        ]),
+        ("zhi35", [
+            "https://live.zhi35.com/iptv.m3u",
+            "https://raw.githubusercontent.com/zhi35/iptv/master/iptv.m3u",
+        ]),
+    ]
+
+    /// Channel-name key for cross-source aggregation. Keeps "+" (CCTV5+
+    /// must not collapse into CCTV5) and "4k" (CCTV4K != CCTV4), unlike
+    /// the EPG matcher which strips both.
+    static func normalizeName(_ raw: String) -> String {
+        var s = raw.lowercased().replacingOccurrences(of: "+", with: "plus")
+        s = s.filter { $0.isLetter || $0.isNumber }
+        for junk in ["高清", "超清", "标清", "hd", "频道"] {
+            s = s.replacingOccurrences(of: junk, with: "")
         }
-        guard !token.isEmpty else { return URL(string: raw) }
-        let b64 = Data(raw.utf8).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-        return URL(string: "\(proxyBase)/p?t=\(token)&u=\(b64)")
+        return s
+    }
+
+    /// Merge backup lines into the aptv channels by normalized name,
+    /// deduped by URL, capped so one channel doesn't collect dozens.
+    static func mergeBackupLines(into channels: [LiveChannel],
+                                 from backups: [(source: String, channels: [LiveChannel])]) -> [LiveChannel] {
+        var byName: [String: [LiveLine]] = [:]
+        for backup in backups {
+            for ch in backup.channels {
+                byName[normalizeName(ch.name), default: []]
+                    .append(LiveLine(source: backup.source, url: ch.url, headers: ch.headers))
+            }
+        }
+        return channels.map { ch in
+            var merged = ch
+            var lines = [LiveLine(source: "aptv", url: ch.url, headers: ch.headers)]
+            var seen: Set<String> = [ch.url]
+            for line in byName[normalizeName(ch.name)] ?? [] where seen.insert(line.url).inserted {
+                lines.append(line)
+                if lines.count >= 6 { break }
+            }
+            merged.lines = lines
+            return merged
+        }
+    }
+
+    /// Fetch every backup source concurrently (mirrors serial per source);
+    /// a dead source is skipped, never blocks the list.
+    static func fetchBackupLines() async -> [(source: String, channels: [LiveChannel])] {
+        await withTaskGroup(of: (String, [LiveChannel])?.self) { group in
+            for source in backupSources {
+                group.addTask {
+                    for url in source.urls {
+                        if let channels = try? await fetch(url), !channels.isEmpty {
+                            return (source.name, channels)
+                        }
+                    }
+                    return nil
+                }
+            }
+            var out: [(source: String, channels: [LiveChannel])] = []
+            for await result in group {
+                if let result { out.append((source: result.0, channels: result.1)) }
+            }
+            // Stable line order regardless of which source answered first.
+            let order = backupSources.map(\.name)
+            return out.sorted { (order.firstIndex(of: $0.source) ?? 99) < (order.firstIndex(of: $1.source) ?? 99) }
+        }
     }
 
     private static let signedKeys: Set<String> = [
@@ -87,7 +159,38 @@ enum LivePlaylist {
         return v.isEmpty ? nil : v
     }
 
-    static func parse(_ text: String) -> [LiveChannel] {
+    /// Relative stream/logo addresses resolve against the playlist URL
+    /// (borrowed from dart_simple_live's M3uParser._resolve).
+    private static func resolve(_ raw: String, base: URL?) -> String {
+        let value = raw.trimmingCharacters(in: .whitespaces)
+        guard !value.isEmpty, let base, URL(string: value)?.scheme == nil else { return value }
+        return URL(string: value, relativeTo: base)?.absoluteString ?? value
+    }
+
+    static func parse(_ text: String, baseURL: URL? = nil) -> [LiveChannel] {
+        // TXT playlists ("分组,#genre#" headers, "频道名,地址" lines),
+        // borrowed from dart_simple_live's M3uParser TXT branch.
+        if !text.contains("#EXTINF"), text.contains("#genre#") {
+            var out: [LiveChannel] = []
+            var group = "全部频道"
+            for rawLine in text.components(separatedBy: .newlines) {
+                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                if line.isEmpty { continue }
+                if line.hasSuffix("#genre#") {
+                    let name = line.replacingOccurrences(of: "#genre#", with: "")
+                        .trimmingCharacters(in: CharacterSet(charactersIn: ",， \t"))
+                    if !name.isEmpty { group = name }
+                    continue
+                }
+                guard let comma = line.firstIndex(of: ",") else { continue }
+                let name = String(line[..<comma]).trimmingCharacters(in: .whitespaces)
+                let url = resolve(String(line[line.index(after: comma)...]), base: baseURL)
+                guard !name.isEmpty, !isPlatformLiveGroup(group), isPlayable(url) else { continue }
+                out.append(LiveChannel(index: out.count, name: name, group: group,
+                                       logo: "", tvgName: "", url: url, headers: [:]))
+            }
+            return out
+        }
         var out: [LiveChannel] = []
         var pending: (name: String, group: String, logo: String, tvgName: String, headers: [String: String])?
         var fallbackGroup: String?
@@ -111,7 +214,7 @@ enum LivePlaylist {
                 pending = (
                     name: name,
                     group: attribute("group-title", in: line) ?? fallbackGroup ?? "全部频道",
-                    logo: attribute("tvg-logo", in: line) ?? "",
+                    logo: resolve(attribute("tvg-logo", in: line) ?? "", base: baseURL),
                     tvgName: attribute("tvg-name", in: line) ?? attribute("tvg-id", in: line) ?? "",
                     headers: headers
                 )
@@ -136,10 +239,11 @@ enum LivePlaylist {
                 continue
             } else {
                 defer { pending = nil }
+                let url = resolve(line, base: baseURL)
                 guard let p = pending, !p.name.isEmpty, !isPlatformLiveGroup(p.group),
-                      isPlayable(line) else { continue }
+                      isPlayable(url) else { continue }
                 out.append(LiveChannel(index: out.count, name: p.name, group: p.group,
-                                       logo: p.logo, tvgName: p.tvgName, url: line, headers: p.headers))
+                                       logo: p.logo, tvgName: p.tvgName, url: url, headers: p.headers))
             }
         }
         return out
@@ -159,8 +263,8 @@ enum LivePlaylist {
             throw LivePlaylistError.http(http.statusCode)
         }
         let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-        guard text.contains("#EXTINF") else { throw LivePlaylistError.notPlaylist }
-        return parse(text)
+        guard text.contains("#EXTINF") || text.contains("#genre#") else { throw LivePlaylistError.notPlaylist }
+        return parse(text, baseURL: url)
     }
 }
 
@@ -179,7 +283,6 @@ enum LivePlaylistError: LocalizedError {
 /// tab bar next to 漫画. Tapping a channel plays it in the app player as a live
 /// channel list, so the player's own channel/guide panels keep working.
 struct LiveHomeView: View {
-    @AppStorage(LivePlaylist.urlDefaultsKey) private var playlistURL = LivePlaylist.defaultURL
     @State private var channels: [LiveChannel] = []
     @State private var selectedGroup: String?
     @State private var query = ""
@@ -187,15 +290,22 @@ struct LiveHomeView: View {
     @State private var error: String?
     @State private var playing: LiveChannel?
     @State private var showURLSettings = false
-    @State private var draftURL = ""
-    @AppStorage(LivePlaylist.proxyTokenKey) private var proxyToken = ""
-    @State private var draftProxyToken = ""
     @AppStorage(LiveEPG.urlDefaultsKey) private var epgURL = LiveEPG.defaultURL
     @State private var draftEPGURL = ""
     @State private var epg: [String: [LiveProgramme]] = [:]
     /// Flat top-level sections: 电视直播 (M3U) alongside the four platforms.
     @State private var section: LiveSection = .tv
     @State private var searchNonce = 0
+    /// Favorite channels by normalized name (stable across line/URL churn,
+    /// unlike dart_simple_live which keys favorites by line URL).
+    @State private var favorites: Set<String> = []
+    @State private var showFavoritesOnly = false
+    /// Primary-line probe status by channel URL: 1 fast, 2 slow, 3 dead
+    /// (borrowed from dart_simple_live's lineStatus probe).
+    @State private var lineStatus: [String: Int] = [:]
+    @State private var probeTask: Task<Void, Never>?
+
+    private static let favoritesKey = "stv.live.favoriteChannels"
 
     enum LiveSection: String, CaseIterable, Identifiable {
         case tv, douyu, huya
@@ -229,9 +339,16 @@ struct LiveHomeView: View {
 
     private var visible: [LiveChannel] {
         channels.filter { ch in
-            (selectedGroup == nil || ch.group == selectedGroup)
+            (!showFavoritesOnly || favorites.contains(LivePlaylist.normalizeName(ch.name)))
+                && (selectedGroup == nil || ch.group == selectedGroup)
                 && (query.isEmpty || ch.name.localizedCaseInsensitiveContains(query))
         }
+    }
+
+    private func toggleFavorite(_ ch: LiveChannel) {
+        let key = LivePlaylist.normalizeName(ch.name)
+        if favorites.contains(key) { favorites.remove(key) } else { favorites.insert(key) }
+        UserDefaults.standard.set(Array(favorites), forKey: Self.favoritesKey)
     }
 
     var body: some View {
@@ -264,8 +381,8 @@ struct LiveHomeView: View {
                         .padding(.top, 60)
                 } else if channels.isEmpty {
                     DSEmptyState("没有可播放的频道", systemImage: "tv.slash",
-                                 message: "清单里没有 https 的频道，或地址不对。可以换一个清单地址试试。",
-                                 actionTitle: "修改清单地址") { openURLSettings() }
+                                 message: "清单里没有可播放的频道，下拉刷新试试。",
+                                 actionTitle: "刷新清单") { Task { await load() } }
                         .padding(.top, 60)
                 } else {
                     if let error {
@@ -325,13 +442,7 @@ struct LiveHomeView: View {
                 if section == .tv {
                 Menu {
                     Button { Task { await load() } } label: { Label("刷新清单", systemImage: "arrow.clockwise") }
-                    Button { openURLSettings() } label: { Label("修改清单地址", systemImage: "link") }
-                    if playlistURL != LivePlaylist.defaultURL {
-                        Button {
-                            playlistURL = LivePlaylist.defaultURL
-                            Task { await load() }
-                        } label: { Label("恢复默认清单", systemImage: "arrow.uturn.backward") }
-                    }
+                    Button { openURLSettings() } label: { Label("直播设置", systemImage: "gearshape") }
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "line.3.horizontal.decrease").font(.system(size: 13, weight: .semibold))
@@ -359,9 +470,16 @@ struct LiveHomeView: View {
             if section == .tv && !groups.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 8) {
-                        GlassChip(title: "全部", selected: selectedGroup == nil) { selectedGroup = nil }
+                        GlassChip(title: "全部", selected: selectedGroup == nil && !showFavoritesOnly) {
+                            selectedGroup = nil; showFavoritesOnly = false
+                        }
+                        GlassChip(title: "收藏", selected: showFavoritesOnly, systemImage: "star.fill") {
+                            showFavoritesOnly.toggle()
+                        }
                         ForEach(groups, id: \.self) { g in
-                            GlassChip(title: g, selected: selectedGroup == g) { selectedGroup = g }
+                            GlassChip(title: g, selected: selectedGroup == g && !showFavoritesOnly) {
+                                selectedGroup = g; showFavoritesOnly = false
+                            }
                         }
                     }.padding(.horizontal, 16)
                 }
@@ -386,8 +504,16 @@ struct LiveHomeView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(ch.name).dsFont(15, .medium, relativeTo: .body)
                     .foregroundStyle(STVTheme.text).lineLimit(1)
-                Text(ch.group).dsFont(12, relativeTo: .caption)
-                    .foregroundStyle(STVTheme.secondary).lineLimit(1)
+                HStack(spacing: 5) {
+                    if let status = lineStatus[ch.url] {
+                        Circle()
+                            .fill(status == 1 ? Color.green : status == 2 ? Color.orange : Color.red)
+                            .frame(width: 7, height: 7)
+                    }
+                    Text(ch.lines.count > 1 ? "\(ch.group) · \(ch.lines.count)条线路" : ch.group)
+                        .dsFont(12, relativeTo: .caption)
+                        .foregroundStyle(STVTheme.secondary).lineLimit(1)
+                }
                 let guide = LiveEPG.nowNext(in: epg, tvgName: ch.tvgName, name: ch.name)
                 if let now = guide.now {
                     Text("\(now.start.formatted(date: .omitted, time: .shortened)) \(now.title)")
@@ -401,6 +527,13 @@ struct LiveHomeView: View {
                 }
             }
             Spacer(minLength: 0)
+            // Gesture, not a nested Button: the whole row is already a Button.
+            Image(systemName: favorites.contains(LivePlaylist.normalizeName(ch.name)) ? "star.fill" : "star")
+                .font(.system(size: 17))
+                .foregroundStyle(favorites.contains(LivePlaylist.normalizeName(ch.name)) ? Color.yellow : STVTheme.tertiary)
+                .frame(width: 36, height: 36).contentShape(Rectangle())
+                .onTapGesture { toggleFavorite(ch) }
+                .accessibilityLabel(favorites.contains(LivePlaylist.normalizeName(ch.name)) ? "取消收藏" : "收藏频道")
             Image(systemName: "play.circle.fill").font(.system(size: 20))
                 .foregroundStyle(STVTheme.accent)
         }
@@ -412,37 +545,15 @@ struct LiveHomeView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("https://…/playlist.m3u", text: $draftURL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("live.playlistURL.input")
-                } header: {
-                    Text("M3U 清单地址")
-                } footer: {
-                    Text("http/https 频道均保留（平台直播分组已过滤），播放可经代理中转。默认清单：\(LivePlaylist.defaultURL)")
-                }
-                Section {
-                    TextField("代理 token（留空直连）", text: $draftProxyToken)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                } header: { Text("电视直播代理") } footer: {
-                    Text("填入后电视直播经国内 VPS 中转，http 源（如央视）也能播。")
-                }
-                Section {
-                    TextField("https://epg.aptv.app/pp.xml.gz", text: $draftEPGURL)
+                    TextField("https://epg.112114.xyz/pp.xml.gz", text: $draftEPGURL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } header: { Text("节目单（EPG）") } footer: {
-                    Text("XMLTV 节目单，频道列表显示当前与下一节目。默认 APTV 节目单。")
-                }
-                if draftURL != LivePlaylist.defaultURL {
-                    Section {
-                        Button("恢复默认清单") { draftURL = LivePlaylist.defaultURL }
-                    }
+                    Text("XMLTV 节目单，频道列表与播放器节目单页显示。默认合并两个节目单源。")
                 }
             }
-            .navigationTitle("直播清单")
+            .navigationTitle("直播设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -450,14 +561,11 @@ struct LiveHomeView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存并拉取") {
-                        playlistURL = draftURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                        proxyToken = draftProxyToken.trimmingCharacters(in: .whitespacesAndNewlines)
                         epgURL = draftEPGURL.trimmingCharacters(in: .whitespacesAndNewlines)
                         showURLSettings = false
                         selectedGroup = nil
                         Task { await load() }
                     }
-                    .disabled(draftURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -465,25 +573,75 @@ struct LiveHomeView: View {
     }
 
     private func openURLSettings() {
-        draftURL = playlistURL
-        draftProxyToken = proxyToken
         draftEPGURL = epgURL
         showURLSettings = true
     }
 
     private func load() async {
-        Task { epg = await LiveEPG.fetch(epgURL) }
+        Task { epg = await LiveEPG.cachedFetch(epgURL) }
+        // VPS tvproxy is deleted; drop any stored token so nothing routes there.
+        UserDefaults.standard.removeObject(forKey: "stv.live.proxyToken")
+        if favorites.isEmpty {
+            favorites = Set(UserDefaults.standard.stringArray(forKey: Self.favoritesKey) ?? [])
+        }
         if loading { return }
         loading = true
         defer { loading = false }
         do {
-            let fetched = try await LivePlaylist.fetch(playlistURL)
+            let fetched = try await LivePlaylist.fetch(LivePlaylist.defaultURL)
             channels = fetched
             error = nil
             if let g = selectedGroup, !fetched.contains(where: { $0.group == g }) { selectedGroup = nil }
+            startProbe(fetched)
+            // Backup lines merge in afterwards; the aptv list shows first
+            // and a slow/dead backup source never blocks it.
+            let backups = await LivePlaylist.fetchBackupLines()
+            if !backups.isEmpty, channels.map(\.url) == fetched.map(\.url) {
+                channels = LivePlaylist.mergeBackupLines(into: fetched, from: backups)
+            }
         } catch is CancellationError {
         } catch {
             self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    /// Probe each channel's primary line (Range GET, first byte only,
+    /// 8 at a time) and paint a status dot, borrowed from
+    /// dart_simple_live's line probe. Only primaries: probing every
+    /// backup line too would hammer the same few hosts.
+    private func startProbe(_ list: [LiveChannel]) {
+        probeTask?.cancel()
+        lineStatus = [:]
+        probeTask = Task {
+            for chunkStart in stride(from: 0, to: list.count, by: 8) {
+                if Task.isCancelled { return }
+                let chunk = Array(list[chunkStart..<min(chunkStart + 8, list.count)])
+                await withTaskGroup(of: (String, Int).self) { group in
+                    for ch in chunk {
+                        group.addTask { (ch.url, await Self.probe(ch)) }
+                    }
+                    for await (url, status) in group {
+                        if !Task.isCancelled { lineStatus[url] = status }
+                    }
+                }
+            }
+        }
+    }
+
+    private static func probe(_ ch: LiveChannel) async -> Int {
+        guard let url = URL(string: ch.url) else { return 3 }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 5
+        req.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        for (key, value) in ch.headers { req.setValue(value, forHTTPHeaderField: key) }
+        let start = Date()
+        do {
+            let (bytes, response) = try await URLSession.shared.bytes(for: req)
+            if let http = response as? HTTPURLResponse, http.statusCode >= 400 { return 3 }
+            for try await _ in bytes { break } // first byte is enough
+            return Date().timeIntervalSince(start) < 2 ? 1 : 2
+        } catch {
+            return 3
         }
     }
 }
@@ -497,6 +655,27 @@ private struct LivePlayerView: View {
     let start: LiveChannel
 
     var body: some View {
+        // Player 节目单 page + now/next line read through LiveHooks;
+        // without this they always show 这一天没有节目单.
+        let guideChannels = channels
+        LiveHooks.guide = { _, ep, day in
+            let ch = guideChannels.first { $0.url == ep.vid || $0.name == ep.title }
+            let url = UserDefaults.standard.string(forKey: LiveEPG.urlDefaultsKey) ?? LiveEPG.defaultURL
+            let epg = await LiveEPG.cachedFetch(url)
+            return LiveEPG.dayProgrammes(in: epg, tvgName: ch?.tvgName ?? "",
+                                         name: ch?.name ?? ep.title, on: day)
+                .map { LiveProgram(start: $0.start, end: $0.stop, title: $0.title) }
+        }
+        LiveHooks.program = { _, ep in
+            let ch = guideChannels.first { $0.url == ep.vid || $0.name == ep.title }
+            let url = UserDefaults.standard.string(forKey: LiveEPG.urlDefaultsKey) ?? LiveEPG.defaultURL
+            let epg = await LiveEPG.cachedFetch(url)
+            let guide = LiveEPG.nowNext(in: epg, tvgName: ch?.tvgName ?? "",
+                                        name: ch?.name ?? ep.title)
+            guard guide.now != nil || guide.next != nil else { return nil }
+            return LiveHooks.Program(now: guide.now?.title ?? "",
+                                     next: guide.next?.title ?? "")
+        }
         let series = HGSeries(source: .liveTV, seriesId: "playlist", title: "直播",
                               cover: start.logo, orientation: "landscape")
         let episodes = channels.enumerated().map { i, ch in
@@ -509,11 +688,18 @@ private struct LivePlayerView: View {
                                     episodeLabel: "共\(episodes.count)个频道")
         detail.isLive = true
         let byIndex = channels
+        let rotator = LineRotator()
         return PlayerScreen(series: series, startIndex: start.index, detail: detail, resolve: { i in
-            guard byIndex.indices.contains(i), let url = LivePlaylist.proxied(byIndex[i].url, headers: byIndex[i].headers) else {
-                throw LivePlaylistError.badURL
-            }
-            return .remote(url, byIndex[i].headers)
+            guard byIndex.indices.contains(i) else { throw LivePlaylistError.badURL }
+            let ch = byIndex[i]
+            // First resolve plays the aptv line; a re-resolve shortly after
+            // (playback failed, user retried) rotates to the next backup
+            // line, borrowed from dart_simple_live's auto line switching.
+            let lines = ch.lines.isEmpty
+                ? [LiveLine(source: "aptv", url: ch.url, headers: ch.headers)] : ch.lines
+            let line = lines[rotator.nextIndex(for: i, count: lines.count)]
+            guard let url = URL(string: line.url) else { throw LivePlaylistError.badURL }
+            return .remote(url, line.headers)
         })
     }
 
@@ -522,5 +708,28 @@ private struct LivePlayerView: View {
               let data = try? JSONSerialization.data(withJSONObject: ["logo": logo]),
               let s = String(data: data, encoding: .utf8) else { return nil }
         return s
+    }
+}
+
+/// Per-channel line rotation for the player resolve closure. A resolve
+/// within two minutes of the previous one is treated as a failure retry
+/// and advances to the next line; a fresh play long after starts over
+/// from the primary line.
+private final class LineRotator: @unchecked Sendable {
+    private let lock = NSLock()
+    private var state: [Int: (index: Int, at: Date)] = [:]
+
+    func nextIndex(for channel: Int, count: Int) -> Int {
+        guard count > 1 else { return 0 }
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date()
+        if let last = state[channel], now.timeIntervalSince(last.at) < 120 {
+            let next = (last.index + 1) % count
+            state[channel] = (next, now)
+            return next
+        }
+        state[channel] = (0, now)
+        return 0
     }
 }

@@ -11,7 +11,10 @@ struct HGDanmaku: Hashable, Identifiable {
     var mode: Mode = .scroll
     /// > 1 when several duplicate/similar comments were merged into this one.
     var count: Int = 1
-    var id: String { String(format: "%.3f|", time) + text }
+    /// Live danmaku sequence; makes id unique for same-second duplicate texts (e.g. 斗鱼 "666"刷屏),
+    /// whose identical ids otherwise collide in the stage's active-layer dictionary and flicker.
+    var uid: Int = 0
+    var id: String { String(format: "%.3f|", time) + text + (uid > 0 ? "|\(uid)" : "") }
     enum Mode: String, Hashable { case scroll, top, bottom }
 }
 

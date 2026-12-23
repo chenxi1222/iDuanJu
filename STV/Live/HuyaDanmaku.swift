@@ -76,6 +76,7 @@ private final class HuyaDanmakuClient: NSObject, URLSessionWebSocketDelegate {
     private var reconnectWorkItem: DispatchWorkItem?
     private var cancelled = false
     private var reconnectPending = false
+    private var opened = false
     private var generation = 0
     /// (ayyuid, topSid, subSid) from the room page; fetched once.
     private var roomArgs: (ayyuid: Int64, topSid: Int64, subSid: Int64)?
@@ -194,8 +195,15 @@ private final class HuyaDanmakuClient: NSObject, URLSessionWebSocketDelegate {
         reportStatus("正在连接虎牙弹幕")
         let newTask = session.webSocketTask(with: url)
         task = newTask
+        opened = false
         newTask.resume()
         receiveLoop(task: newTask, generation: gen)
+        // Connect timeout like the fork's WebSocket util (10s default):
+        // a half-open socket otherwise sits silent until request timeout.
+        queue.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self = self, !self.cancelled, gen == self.generation, !self.opened else { return }
+            self.scheduleReconnect(generation: gen)
+        }
     }
 
     private func scheduleReconnect(generation gen: Int) {
@@ -273,6 +281,7 @@ private final class HuyaDanmakuClient: NSObject, URLSessionWebSocketDelegate {
         queue.async { [weak self] in
             guard let self = self, !self.cancelled, webSocketTask === self.task,
                   let args = self.roomArgs else { return }
+            self.opened = true
             let gen = self.generation
             let joinData = HuyaDanmakuClient.encodeJoin(ayyuid: args.ayyuid,
                                                         topSid: args.topSid,

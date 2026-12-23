@@ -1,8 +1,11 @@
 import Foundation
 import Compression
 
-/// XMLTV programme guide for 电视直播 (default: APTV EPG
-/// https://epg.aptv.app/pp.xml.gz, plain XML fallback /xml).
+/// XMLTV programme guide for 电视直播. Default sources merged:
+/// epg.112114.xyz pp.xml.gz (522 channels, today only, but no CCTV1)
+/// + epg.51zmt.top e.xml (76 channels incl. CCTV1, today+tomorrow).
+/// epg.aptv.app now returns its website HTML for every path
+/// (2026-12-23 measured), so it can no longer be the default.
 struct LiveProgramme: Hashable {
     let start: Date
     let stop: Date
@@ -10,7 +13,8 @@ struct LiveProgramme: Hashable {
 }
 
 enum LiveEPG {
-    static let defaultURL = "https://epg.aptv.app/pp.xml.gz"
+    static let defaultURL = "https://epg.112114.xyz/pp.xml.gz"
+    static let supplementURL = "http://epg.51zmt.top:8000/e.xml"
     static let urlDefaultsKey = "stv.live.epgURL"
 
     /// Normalized channel key for matching playlist names to EPG names:
@@ -25,15 +29,17 @@ enum LiveEPG {
 
     static func fetch(_ urlString: String) async -> [String: [LiveProgramme]] {
         var raw = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if raw.hasSuffix("epg.aptv.app") || raw.hasSuffix("epg.aptv.app/") {
-            raw = defaultURL
-        }
+        // Old stored APTV address returns website HTML now; treat as default.
+        if raw.isEmpty || raw.contains("epg.aptv.app") { raw = defaultURL }
         var candidates = [raw]
-        if raw.hasSuffix(".gz") {
-            candidates.append("https://epg.aptv.app/xml")
-        }
+        if raw != defaultURL { candidates.append(defaultURL) }
+        candidates.append(supplementURL)
+        // Merge sources: first source wins per channel, later sources
+        // only fill channels the earlier ones lack (e.g. CCTV1).
+        var merged: [String: [LiveProgramme]] = [:]
         for candidate in candidates {
-            guard let url = URL(string: candidate), url.scheme == "https" else { continue }
+            guard let url = URL(string: candidate),
+                  ["https", "http"].contains(url.scheme ?? "") else { continue }
             var req = URLRequest(url: url)
             req.timeoutInterval = 30
             req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15",
@@ -43,10 +49,36 @@ enum LiveEPG {
                   (200..<300).contains(http.statusCode) else { continue }
             let xml = candidate.hasSuffix(".gz") ? gunzip(data) : data
             guard let xml, !xml.isEmpty else { continue }
-            let parsed = parse(xml)
-            if !parsed.isEmpty { return parsed }
+            for (key, list) in parse(xml) where merged[key] == nil {
+                merged[key] = list
+            }
         }
-        return [:]
+        return merged
+    }
+
+    // Shared cache so the channel list and the player guide page
+    // don't each re-download the guide.
+    private static var cache: (at: Date, url: String, value: [String: [LiveProgramme]])?
+    static func cachedFetch(_ urlString: String) async -> [String: [LiveProgramme]] {
+        if let cache, cache.url == urlString,
+           Date().timeIntervalSince(cache.at) < 1800, !cache.value.isEmpty {
+            return cache.value
+        }
+        let value = await fetch(urlString)
+        if !value.isEmpty { cache = (Date(), urlString, value) }
+        return value
+    }
+
+    /// Whole-day programme list for one channel (player 节目单 page).
+    static func dayProgrammes(in epg: [String: [LiveProgramme]],
+                              tvgName: String, name: String,
+                              on day: Date) -> [LiveProgramme] {
+        for candidate in [tvgName, name] where !candidate.isEmpty {
+            guard let list = epg[normalize(candidate)] else { continue }
+            let rows = list.filter { Calendar.current.isDate($0.start, inSameDayAs: day) }
+            if !rows.isEmpty { return rows }
+        }
+        return []
     }
 
     /// gzip -> raw deflate via Compression (strip 10-byte header + 8-byte trailer,
@@ -73,7 +105,7 @@ enum LiveEPG {
         if flags & 0x02 != 0 { offset += 2 } // FHCRC
         guard offset < bytes.count - 8 else { return nil }
         let deflate = Data(bytes[offset..<(bytes.count - 8)])
-        let capacity = max(deflate.count * 12, 1 << 20)
+        let capacity = max(deflate.count * 24, 8 << 20) // pp.xml is ~13x its gz
         var out = Data(count: capacity)
         let written = out.withUnsafeMutableBytes { dst -> Int in
             deflate.withUnsafeBytes { src -> Int in

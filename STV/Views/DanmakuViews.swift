@@ -475,6 +475,7 @@ struct DanmakuOverlay: View {
     @State private var lastMergedCount = 0
     @State private var liveConnection: LiveDanmakuConnection?
     @State private var liveBuffer: [LiveDanmakuMessage] = []
+    @State private var liveSeq = 0
     @State private var liveFlushTask: Task<Void, Never>?
 
     var body: some View {
@@ -730,20 +731,28 @@ struct DanmakuOverlay: View {
                     self.settings.status = status
                 }
             })
-            // Flush buffered messages once a second so relayout stays cheap
-            // even in busy rooms.
+            // Simple Live inserts each message into the stage immediately;
+            // our stage relayouts, so flush at 0.3s as a compromise: near-
+            // immediate on screen without relayout per message.
             liveFlushTask = Task { @MainActor in
                 while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    try? await Task.sleep(nanoseconds: 300_000_000)
                     guard !Task.isCancelled, self.vid == targetVid, self.co.transitionSequence == targetSeq else { return }
                     guard !self.liveBuffer.isEmpty else { continue }
-                    let stamp = self.co.time + 0.3
-                    let fresh = self.liveBuffer.map {
-                        HGDanmaku(time: stamp, text: $0.text, color: $0.colorHex)
+                    let stamp = self.co.time + 0.15
+                    // Stagger the 1s batch and give each message a unique uid: identical
+                    // timestamp+text ids collided in the stage layer dictionary (flicker),
+                    // and a same-instant burst forced lane reshuffles on every relayout.
+                    let fresh = self.liveBuffer.enumerated().map { i, msg in
+                        self.liveSeq &+= 1
+                        return HGDanmaku(time: stamp + min(0.25, Double(i) * 0.02), text: msg.text, color: msg.colorHex, uid: self.liveSeq)
                     }
                     self.liveBuffer = []
                     self.raw = (self.raw + fresh).filter { $0.time > self.co.time - 180 }
                     if self.raw.count > 800 { self.raw.removeFirst(self.raw.count - 800) }
+                    // layoutKey only sees raw.count; at the 800 cap count stops changing
+                    // and new danmaku would not relayout. Bump version every flush.
+                    self.rawVersion &+= 1
                 }
             }
             return
@@ -1350,9 +1359,13 @@ private final class DanmakuStageView: UIView {
                     )
                 }
 
-                let travelW = max(p.width, spriteW)
+                // Keep an in-flight layer on its original lane/width: live relayout every
+                // second can reassign lanes (merge count/width changes), and following
+                // p.lane would teleport the comment vertically — the visible flicker.
+                let existingEntry = activeLayers[entryID]
+                let travelW = existingEntry?.width ?? max(p.width, spriteW)
                 let x = W - CGFloat(elapsed / dur) * (W + travelW)
-                let centerY = laneTop + laneHeight * 0.5 + CGFloat(p.lane) * laneHeight
+                let centerY = laneTop + laneHeight * 0.5 + CGFloat(existingEntry?.lane ?? p.lane) * laneHeight
                 layer.position = CGPoint(x: x, y: centerY - spriteH * 0.5)
                 seenIDs.insert(entryID)
             }

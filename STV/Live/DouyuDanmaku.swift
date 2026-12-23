@@ -65,7 +65,9 @@ private final class DouyuDanmakuClient: NSObject, URLSessionWebSocketDelegate {
     private var cancelled = false
     private var reconnectPending = false
     private var generation = 0
+    private var portOrder = DouyuDanmakuClient.ports.shuffled()
     private var portIndex = 0
+    private var opened = false
 
     private static let ports = [8501, 8502, 8503, 8504, 8505, 8506]
     private static let heartbeatInterval: TimeInterval = 45
@@ -109,8 +111,12 @@ private final class DouyuDanmakuClient: NSObject, URLSessionWebSocketDelegate {
         reconnectPending = false
         generation += 1
         let gen = generation
-        let port = DouyuDanmakuClient.ports[portIndex % DouyuDanmakuClient.ports.count]
+        // June6699 fork shuffles candidate servers; do the same so a bad
+        // proxy port is not always tried first.
+        if portIndex >= portOrder.count { portOrder = DouyuDanmakuClient.ports.shuffled(); portIndex = 0 }
+        let port = portOrder[portIndex]
         portIndex += 1
+        opened = false
         guard let url = URL(string: "wss://danmuproxy.douyu.com:\(port)") else {
             scheduleReconnect(generation: gen)
             return
@@ -131,6 +137,13 @@ private final class DouyuDanmakuClient: NSObject, URLSessionWebSocketDelegate {
         task = newTask
         newTask.resume()
         receiveLoop(task: newTask, generation: gen)
+        // Per-candidate connect timeout (fork uses 3s): if the socket has
+        // not opened in 5s, abandon this port and try the next one instead
+        // of waiting out the 15s request timeout with no danmaku.
+        queue.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self = self, !self.cancelled, gen == self.generation, !self.opened else { return }
+            self.scheduleReconnect(generation: gen)
+        }
     }
 
     private func scheduleReconnect(generation gen: Int) {
@@ -212,6 +225,7 @@ private final class DouyuDanmakuClient: NSObject, URLSessionWebSocketDelegate {
                     didOpenWithProtocol protocol: String?) {
         queue.async { [weak self] in
             guard let self = self, !self.cancelled, webSocketTask === self.task else { return }
+            self.opened = true
             let gen = self.generation
             let room = DouyuDanmakuClient.escapeSTT(self.roomId)
             self.send(stt: "type@=loginreq/roomid@=\(room)/", generation: gen)

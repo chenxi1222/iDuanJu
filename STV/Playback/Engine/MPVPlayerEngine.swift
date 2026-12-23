@@ -32,9 +32,15 @@ final class MPVMetalView: UIView {
 
     var metalLayer: MPVMetalLayer { layer as! MPVMetalLayer }
     var onResize: (() -> Void)?
+    /// Asked synchronously in `layoutSubviews` (main thread) before the drawable is resized:
+    /// true while a picture is actually on screen and worth freezing over the VO rebuild.
+    var shouldFreezeOnResize: (() -> Bool)?
     private var reportedDrawableSize = CGSize.zero
     var hasValidDrawableSize: Bool { reportedDrawableSize.width > 1 && reportedDrawableSize.height > 1 }
     var currentDrawableSize: CGSize { reportedDrawableSize }
+    private var freezeView: UIImageView?
+    private var capturingFreeze = false
+    var hasFreezeFrame: Bool { freezeView != nil }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -56,11 +62,51 @@ final class MPVMetalView: UIView {
         CATransaction.commit()
     }
 
+    /// Rotation/resize rebuilds the MoltenVK VO (`vid` off/on in `scheduleVideoRefit`), which
+    /// flushes the decoder: on live streams the next keyframe can be 2–3 s away and the layer
+    /// sits black meanwhile. Freeze the last presented frame over the surface before the
+    /// drawable changes (afterwards the swapchain may already present black), and let the
+    /// engine fade it out once mpv reports playback restart on the rebuilt VO.
+    private func captureFreezeFrameIfNeeded(newSize: CGSize) {
+        guard freezeView == nil, !capturingFreeze, window != nil, hasValidDrawableSize,
+              shouldFreezeOnResize?() == true else { return }
+        let old = reportedDrawableSize
+        let bigChange = abs(newSize.width - old.width) > old.width * 0.15
+            || abs(newSize.height - old.height) > old.height * 0.15
+        guard bigChange, bounds.width > 1, bounds.height > 1 else { return }
+        // Same capture the coordinator's held-frame uses; the presented drawable is still the
+        // pre-rotation frame, scaled into the new bounds by `contentsGravity`, letterbox included.
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.opaque = true
+        capturingFreeze = true
+        let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { _ in
+            _ = drawHierarchy(in: bounds, afterScreenUpdates: false)
+        }
+        capturingFreeze = false
+        let freeze = UIImageView(image: image)
+        freeze.frame = bounds
+        freeze.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        // The snapshot already carries the letterbox for these bounds; stretch, don't re-fit.
+        freeze.contentMode = .scaleToFill
+        freeze.isUserInteractionEnabled = false
+        addSubview(freeze)
+        freezeView = freeze
+    }
+
+    func clearFreezeFrame() {
+        guard let freeze = freezeView else { return }
+        freezeView = nil
+        UIView.animate(withDuration: 0.15, animations: { freeze.alpha = 0 }) { _ in
+            freeze.removeFromSuperview()
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let scale = window?.screen.scale ?? UIScreen.main.scale
         let size = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
         guard size.width > 1, size.height > 1 else { return }
+        if size != reportedDrawableSize { captureFreezeFrameIfNeeded(newSize: size) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         metalLayer.contentsScale = scale
@@ -98,6 +144,7 @@ final class MPVMetalView: UIView {
     private var queuedIndex: Int?
     private var queuedURL: URL?
     private var refitTask: Task<Void, Never>?
+    private var freezeClearTask: Task<Void, Never>?
     private var pendingVideoRefit = false
     private var voNeedsInitialRefit = true
     private var refitMaskUntil: CFTimeInterval = 0
@@ -138,6 +185,9 @@ final class MPVMetalView: UIView {
             var queuedEntryIndex: Int? = nil
             var seekCount = 0
             var pausedForCacheTransitions = 0
+            /// A resize VO rebuild is in flight; the next playback-restart means the first
+            /// frame on the new VO is coming, so the freeze frame can come down.
+            var awaitingRefitRestart = false
         }
         private let lock = NSLock()
         private var v = Values()
@@ -190,6 +240,14 @@ final class MPVMetalView: UIView {
                 }
             }
         }
+        // Called synchronously from layoutSubviews on the main thread, before the drawable
+        // is resized — the last moment the pre-rotation frame is still presented.
+        hostView.shouldFreezeOnResize = { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.mounted, !self.suspendedForBackground else { return false }
+                return self.state.read { $0.accepting && $0.playbackStarted && !$0.eofReached }
+            }
+        }
         observeAppLifecycle()
         startEventLoop()
     }
@@ -197,6 +255,7 @@ final class MPVMetalView: UIView {
     deinit {
         shuttingDown = true
         refitTask?.cancel()
+        freezeClearTask?.cancel()
         lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
         if DispatchQueue.getSpecific(key: Self.videoQueueKey) == nil {
             videoQueue.sync {}
@@ -219,6 +278,8 @@ final class MPVMetalView: UIView {
         shuttingDown = true
         generation += 1
         hostView.onResize = nil
+        hostView.shouldFreezeOnResize = nil
+        clearFreezeFrame()
         refitTask?.cancel()
         refitTask = nil
         suspendedForBackground = false
@@ -268,6 +329,7 @@ final class MPVMetalView: UIView {
     private func handleDidEnterBackground() {
         guard !shuttingDown, !suspendedForBackground, let handle = mpv else { return }
         refitTask?.cancel()
+        clearFreezeFrame()
         suspendedForBackground = true
         state.write { $0.backgroundSuspended = true }
         let state = self.state
@@ -423,10 +485,23 @@ final class MPVMetalView: UIView {
                     Task { @MainActor [weak self] in self?.handleFileLoaded() }
 
                 case MPV_EVENT_PLAYBACK_RESTART:
-                    state.write {
-                        if $0.accepting {
-                            $0.playbackStarted = true
-                            $0.seeking = false
+                    let refitRestart = state.write { v -> Bool in
+                        if v.accepting {
+                            v.playbackStarted = true
+                            v.seeking = false
+                        }
+                        let awaiting = v.awaitingRefitRestart
+                        v.awaitingRefitRestart = false
+                        return awaiting
+                    }
+                    if refitRestart {
+                        // First frame on the rebuilt VO is on its way; give it a beat to
+                        // present, then fade the freeze frame out over live video.
+                        Task { @MainActor [weak self] in
+                            try? await Task.sleep(nanoseconds: 120_000_000)
+                            guard let self, !self.shuttingDown else { return }
+                            self.freezeClearTask?.cancel()
+                            self.hostView.clearFreezeFrame()
                         }
                     }
 
@@ -725,6 +800,7 @@ final class MPVMetalView: UIView {
         queuedIndex = nil
         queuedURL = nil
         refitMaskUntil = 0
+        clearFreezeFrame()
         state.write { v in
             v.pausedForCache = false
             v.coreIdle = true
@@ -898,6 +974,7 @@ final class MPVMetalView: UIView {
     func stop() {
         generation += 1
         refitTask?.cancel()
+        clearFreezeFrame()
         refitMaskUntil = 0
         let wasSuspended = suspendedForBackground
         suspendedForBackground = false
@@ -937,6 +1014,13 @@ final class MPVMetalView: UIView {
         return abs(CGFloat(osdW) - target.width) > 2 || abs(CGFloat(osdH) - target.height) > 2
     }
 
+    private func clearFreezeFrame() {
+        freezeClearTask?.cancel()
+        freezeClearTask = nil
+        state.write { $0.awaitingRefitRestart = false }
+        hostView.clearFreezeFrame()
+    }
+
     /// MPVKit's MoltenVK context reads the Metal drawable size when the video output is built.
     /// A rotation changes the layer but does not send MPV a resize event. Keep `contentsGravity`
     /// centred during the rotation animation, then quickly rebuild the VO once the layout settles,
@@ -950,17 +1034,36 @@ final class MPVMetalView: UIView {
         pendingVideoRefit = false
         refitTask?.cancel()
         refitTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 200_000_000)
+            // Short debounce only: bounds are final as soon as rotation starts, and every
+            // extra millisecond here is added to the freeze/black the user stares at. A
+            // further resize cancels and reschedules, so only the settled size rebuilds.
+            try? await Task.sleep(nanoseconds: 80_000_000)
             guard !Task.isCancelled, let self, !self.shuttingDown, !self.suspendedForBackground else { return }
             guard self.mounted else {
                 self.pendingVideoRefit = true
+                self.clearFreezeFrame()
                 return
             }
-            guard self.drawableNeedsRefit() else { return }
+            guard self.drawableNeedsRefit() else {
+                self.clearFreezeFrame()
+                return
+            }
             guard let handle = self.mpv else { return }
             let wasPlaying = self.state.read { $0.playbackStarted && !$0.paused && !$0.pausedForCache }
             if wasPlaying {
-                self.refitMaskUntil = CACurrentMediaTime() + 1.2
+                // Live keyframe wait after the decoder flush runs 2–3 s; keep the waiting
+                // spinner masked for that long (the freeze frame covers the picture).
+                self.refitMaskUntil = CACurrentMediaTime() + 3.5
+            }
+            self.state.write { $0.awaitingRefitRestart = true }
+            // Fallback: if no playback-restart ever arrives (paused, stalled source), don't
+            // leave a stale freeze frame up forever.
+            self.freezeClearTask?.cancel()
+            self.freezeClearTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard !Task.isCancelled, let self, !self.shuttingDown else { return }
+                self.state.write { $0.awaitingRefitRestart = false }
+                self.hostView.clearFreezeFrame()
             }
             let activeVid = self.getStringProperty("vid") ?? "auto"
             self.videoQueue.async { [weak self] in

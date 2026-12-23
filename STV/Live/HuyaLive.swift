@@ -6,10 +6,12 @@ import Foundation
 /// `huya_site.dart`。以下接口于 2026-12-22 实测匿名可用（无需登录、
 /// 无需 Cookie），全部实时请求，不缓存分类与房间数据。
 ///
-/// 播放走 HLS 直达：移动站页面 `window.HNF_GLOBAL_INIT` 里已经带了
-/// 带防盗链参数（sHlsAntiCode）的 HLS 线路，拼上即可播放，实测可用。
-/// 因此不实现上游 Simple Live 的 wup TARS 二进制协议 FLV 路径
-/// （那条路要自己组 TARS 包换 FLV 防盗链参数，复杂度高且收益有限）。
+/// 播放借鉴 June6699/dart_simple_live 现行做法：FLV + wup TARS
+/// `getCdnTokenInfoEx` 换 sFlvToken（ctype=huya_pc_exe）后本地重签名
+/// （buildAntiCode），播放请求头只带 HYSDK UA。2026-12-23 实测：
+/// 该链路 FLV 持续拉流 10MB/12s 不断；移动站页面 antiCode
+/// （ctype=tars_mobile）直拼 FLV 或换移动 UA 都会播几秒被 CDN 踢
+/// （真机 -1102/-12660）。wup 失败时回退移动站 HLS antiCode。
 enum HuyaLive {
     private static let userAgent =
         "Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 " +
@@ -18,6 +20,11 @@ enum HuyaLive {
     private static var mobileHeaders: [String: String] {
         ["User-Agent": userAgent, "Referer": "https://m.huya.com/"]
     }
+
+    /// 播放/wup 请求的 HYSDK 客户端指纹（与上游 PlatformIdentity 一致，
+    /// 换移动 UA 实测 FLV 播几秒被踢）。
+    private static let hysdkUA =
+        "HYSDK(Windows, 30000002)_APP(pc_exe&7060000&official)_SDK(trans&2.32.3.5646)"
 
     // MARK: - 分类
 
@@ -190,21 +197,21 @@ enum HuyaLive {
         // 线路顺序：TX 优先，其次 HS / AL（2026-12-23 实测 AL 线路
         // https 返回 403、HS 时通时不通，TX 稳定）。
         let ordered = lines.sorted { cdnRank(liveStr($0["sCdnType"])) < cdnRank(liveStr($1["sCdnType"])) }
-        // 优先 FLV 直连（与斗鱼同一条 .remote+头 路径，MPV 播放）：
-        // 2026-12-23 实测 TX/HS FLV https 均 200 返回 FLV 头。HLS 经
-        // LocalHLSProxy 转发在真机报 MPV loading failed (-13)：直播
-        // 播放列表只有 3 个分片约 8 秒窗口，代理逐片转发+播放器轮询
-        // 容易过期/断流；FLV 是连续流，无此问题且延迟更低。
-        for line in ordered where liveStr(line["sCdnType"]).uppercased() != "AL" {
-            if let flv = flvURL(line: line, bitRate: bitRate) {
-                return LivePlayStream(url: flv, headers: mobileHeaders,
-                                      qualityName: qualityName)
-            }
+
+        // FLV 优先（上游现行做法）：wup 换 token 后重签名，HYSDK 头播放。
+        // presenterUid 取页面 lChannelId（缺失用 lSubChannelId）。
+        let presenterUid = channelId(html, key: "lChannelId") ?? channelId(html, key: "lSubChannelId") ?? 0
+        if presenterUid > 0,
+           let line = ordered.first(where: { !liveStr($0["sFlvUrl"]).isEmpty }),
+           let flv = await flvURL(line: line, presenterUid: presenterUid, bitRate: bitRate) {
+            return LivePlayStream(url: flv, headers: ["User-Agent": hysdkUA],
+                                  qualityName: qualityName)
         }
-        // HLS 兜底：逐线探测播放列表，选第一条真正返回 #EXTM3U 的，
+
+        // 回退 HLS：逐线探测播放列表，选第一条真正返回 #EXTM3U 的，
         // 避免把 403 线路交给播放器（真机报片源拒绝访问 -1102/-12660）。
         var firstCandidate: URL?
-        for line in ordered {
+        for line in ordered where liveStr(line["sCdnType"]).uppercased() != "AL" {
             guard let playURL = hlsURL(line: line, bitRate: bitRate) else { continue }
             if firstCandidate == nil { firstCandidate = playURL }
             if await probePlaylist(playURL) {
@@ -226,6 +233,106 @@ enum HuyaLive {
         throw LivePlatformError("未获取到播放地址")
     }
 
+    private static func channelId(_ html: String, key: String) -> Int64? {
+        guard let regex = try? NSRegularExpression(pattern: "\(key)\":([0-9]+)"),
+              let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..<html.endIndex, in: html)),
+              let range = Range(match.range(at: 1), in: html),
+              let value = Int64(html[range]), value > 0 else { return nil }
+        return value
+    }
+
+    /// {sFlvUrl}/{sStreamName}.flv?{重签名 antiCode}&codec=264[&ratio=]
+    private static func flvURL(line: [String: Any], presenterUid: Int64, bitRate: Int64) async -> URL? {
+        let streamName = liveStr(line["sStreamName"])
+        var base = liveStr(line["sFlvUrl"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if streamName.isEmpty || base.isEmpty { return nil }
+        while base.hasSuffix("/") { base = String(base.dropLast()) }
+        guard let token = await cdnToken(streamName: streamName),
+              let antiCode = buildAntiCode(stream: streamName, presenterUid: presenterUid, token: token)
+        else { return nil }
+        var urlString = "\(base)/\(streamName).flv?\(antiCode)&codec=264"
+        if bitRate > 0 { urlString += "&ratio=\(bitRate)" }
+        return URL(string: urlString)
+    }
+
+    /// 上游 buildAntiCode：用 wup token 的 fm/wsTime/fs/ctype 重算 wsSecret。
+    private static func buildAntiCode(stream: String, presenterUid: Int64, token: String) -> String? {
+        var params: [String: String] = [:]
+        for pair in token.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1)
+            if kv.count == 2 { params[String(kv[0])] = String(kv[1]) }
+        }
+        guard let fmEncoded = params["fm"], let wsTime = params["wsTime"], let fs = params["fs"],
+              let fmData = Data(base64Encoded: fmEncoded.removingPercentEncoding ?? fmEncoded),
+              let fm = String(data: fmData, encoding: .utf8),
+              let secretPrefix = fm.split(separator: "_").first else { return nil }
+        let ctype = params["ctype"] ?? "huya_pc_exe"
+        let platformId = Int64(params["t"] ?? "0") ?? 0
+        let isWap = platformId == 103
+        let seqId = presenterUid + Int64(Date().timeIntervalSince1970 * 1000)
+        let secretHash = liveMD5Hex("\(seqId)|\(ctype)|\(platformId)")
+        let low = UInt64(bitPattern: presenterUid) & 0xFFFF_FFFF
+        let rotated = ((low << 8) | (low >> 24)) & 0xFFFF_FFFF
+        let convertUid = Int64(bitPattern: (UInt64(bitPattern: presenterUid) & ~UInt64(0xFFFF_FFFF)) | rotated)
+        let calcUid = isWap ? presenterUid : convertUid
+        let wsSecret = liveMD5Hex("\(secretPrefix)_\(calcUid)_\(stream)_\(secretHash)_\(wsTime)")
+        var parts = [
+            "wsSecret=\(wsSecret)", "wsTime=\(wsTime)", "seqid=\(seqId)",
+            "ctype=\(ctype)", "ver=1", "fs=\(fs)",
+            "fm=\(LiveHTTP.enc(fmEncoded.removingPercentEncoding ?? fmEncoded))",
+            "t=\(platformId)",
+        ]
+        if isWap {
+            let ct = (Double(Int64(wsTime, radix: 16) ?? 0) + Double.random(in: 0..<1)) * 1000
+            let uuid = Int64(((ct.truncatingRemainder(dividingBy: 1e10) + Double.random(in: 0..<1)) * 1e3)
+                .truncatingRemainder(dividingBy: 0xFFFF_FFFF))
+            parts.append("uid=\(presenterUid)")
+            parts.append("uuid=\(uuid)")
+        } else {
+            parts.append("u=\(convertUid)")
+        }
+        return parts.joined(separator: "&")
+    }
+
+    /// wup TARS `getCdnTokenInfoEx`（servant liveui）换 sFlvToken。
+    private static func cdnToken(streamName: String) async -> String? {
+        var uid = Data()
+        uid += Tars.int(0, tag: 0) + Tars.string("", tag: 1) + Tars.string("", tag: 2)
+        uid += Tars.string("pc_exe&7060000&official", tag: 3)
+        uid += Tars.string("", tag: 4) + Tars.int(0, tag: 5)
+        uid += Tars.string("", tag: 6) + Tars.string("", tag: 7)
+        var req = Data()
+        req += Tars.string("", tag: 0) + Tars.string(streamName, tag: 1)
+        req += Tars.int(0, tag: 2) + Tars.struct(uid, tag: 3) + Tars.int(66, tag: 4)
+        let inner = Tars.mapStringBytes(["tReq": Tars.struct(req, tag: 0)], tag: 0)
+        var packet = Data()
+        packet += Tars.int(3, tag: 1) + Tars.int(0, tag: 2) + Tars.int(0, tag: 3)
+        packet += Tars.int(0, tag: 4) + Tars.string("liveui", tag: 5)
+        packet += Tars.string("getCdnTokenInfoEx", tag: 6) + Tars.bytes(inner, tag: 7)
+        packet += Tars.int(0, tag: 8) + Tars.mapStringString([:], tag: 9)
+        packet += Tars.mapStringString([:], tag: 10)
+        var payload = Data()
+        var size = UInt32(packet.count + 4).bigEndian
+        payload.append(Data(bytes: &size, count: 4))
+        payload += packet
+        guard let (data, http) = try? await LiveHTTP.data(
+            url: "http://wup.huya.com", method: "POST",
+            headers: ["Content-Type": "application/x-wup", "User-Agent": hysdkUA,
+                      "Origin": "https://m.huya.com/", "Referer": "https://m.huya.com/"],
+            body: payload),
+              let http, http.statusCode == 200, data.count > 4 else { return nil }
+        // RequestPacket.sBuffer(tag7) -> map tag0 -> "tRsp" -> struct tag0 sFlvToken
+        guard let fields = Tars.parse(data.dropFirst(4)),
+              case .bytes(let buffer)? = fields[7],
+              let mapFields = Tars.parse(buffer),
+              case .map(let entries)? = mapFields[0],
+              case .bytes(let rspBytes)? = entries["tRsp"],
+              let rspFields = Tars.parse(rspBytes),
+              case .struct(let rsp)? = rspFields[0],
+              case .string(let token)? = rsp[0], !token.isEmpty else { return nil }
+        return token
+    }
+
     private static func cdnRank(_ cdnType: String) -> Int {
         switch cdnType.uppercased() {
         case "TX": return 0
@@ -242,33 +349,6 @@ enum HuyaLive {
               let http, http.statusCode == 200,
               let text = String(data: data, encoding: .utf8) else { return false }
         return text.contains("#EXTM3U")
-    }
-
-    /// 拼 FLV 地址：{sFlvUrl 换 https}/{sStreamName}.flv?{sFlvAntiCode}，
-    /// 非原画档追加 &ratio={iBitRate}。
-    private static func flvURL(line: [String: Any], bitRate: Int64) -> URL? {
-        let streamName = liveStr(line["sStreamName"])
-        var base = liveStr(line["sFlvUrl"]).trimmingCharacters(in: .whitespacesAndNewlines)
-        if streamName.isEmpty || base.isEmpty { return nil }
-        if base.hasPrefix("http://") {
-            base = "https://" + String(base.dropFirst("http://".count))
-        } else if base.hasPrefix("//") {
-            base = "https:" + base
-        } else if !base.hasPrefix("https://") {
-            base = "https://" + base
-        }
-        while base.hasSuffix("/") { base = String(base.dropLast()) }
-        var antiCode = liveStr(line["sFlvAntiCode"])
-        while antiCode.hasPrefix("?") || antiCode.hasPrefix("&") {
-            antiCode = String(antiCode.dropFirst())
-        }
-        var urlString = "\(base)/\(streamName).flv"
-        if !antiCode.isEmpty { urlString += "?\(antiCode)" }
-        if bitRate > 0 {
-            urlString += (antiCode.isEmpty ? "?" : "&") + "ratio=\(bitRate)"
-        }
-        guard let url = URL(string: urlString), url.scheme == "https" else { return nil }
-        return url
     }
 
     /// 拼 HLS 地址：{sHlsUrl 换 https}/{sStreamName}.m3u8?{sHlsAntiCode}，
@@ -353,5 +433,165 @@ enum HuyaLive {
             throw LivePlatformError("直播间数据解析失败")
         }
         return dict
+    }
+}
+
+/// 极简 TARS 编解码（只覆盖 wup getCdnTokenInfoEx 用到的类型）。
+private enum Tars {
+    enum Value {
+        case int(Int64)
+        case string(String)
+        case bytes(Data)
+        case map([String: Value])
+        case `struct`([Int: Value])
+        case other
+    }
+
+    private static func head(_ type: UInt8, tag: Int) -> Data {
+        tag < 15 ? Data([UInt8(tag << 4) | type]) : Data([0xF0 | type, UInt8(tag)])
+    }
+
+    static func int(_ n: Int64, tag: Int) -> Data {
+        if n == 0 { return head(12, tag: tag) }
+        if (-128...127).contains(n) { return head(0, tag: tag) + Data([UInt8(bitPattern: Int8(n))]) }
+        if (-32768...32767).contains(n) {
+            var v = Int16(n).bigEndian
+            return head(1, tag: tag) + Data(bytes: &v, count: 2)
+        }
+        if n >= Int64(Int32.min) && n <= Int64(Int32.max) {
+            var v = Int32(n).bigEndian
+            return head(2, tag: tag) + Data(bytes: &v, count: 4)
+        }
+        var v = n.bigEndian
+        return head(3, tag: tag) + Data(bytes: &v, count: 8)
+    }
+
+    static func string(_ s: String, tag: Int) -> Data {
+        let bytes = Data(s.utf8)
+        if bytes.count > 255 {
+            var len = UInt32(bytes.count).bigEndian
+            return head(7, tag: tag) + Data(bytes: &len, count: 4) + bytes
+        }
+        return head(6, tag: tag) + Data([UInt8(bytes.count)]) + bytes
+    }
+
+    static func bytes(_ b: Data, tag: Int) -> Data {
+        head(13, tag: tag) + head(0, tag: 0) + int(Int64(b.count), tag: 0) + b
+    }
+
+    static func `struct`(_ body: Data, tag: Int) -> Data {
+        head(10, tag: tag) + body + head(11, tag: 0)
+    }
+
+    static func mapStringBytes(_ map: [String: Data], tag: Int) -> Data {
+        var out = head(8, tag: tag) + int(Int64(map.count), tag: 0)
+        for (k, v) in map { out += string(k, tag: 0) + bytes(v, tag: 1) }
+        return out
+    }
+
+    static func mapStringString(_ map: [String: String], tag: Int) -> Data {
+        var out = head(8, tag: tag) + int(Int64(map.count), tag: 0)
+        for (k, v) in map { out += string(k, tag: 0) + string(v, tag: 1) }
+        return out
+    }
+
+    /// 解析一串 TARS 字段（到 struct end 或数据结束）。
+    static func parse(_ data: Data) -> [Int: Value]? {
+        var reader = Reader(bytes: [UInt8](data))
+        return reader.fields()
+    }
+
+    private struct Reader {
+        let bytes: [UInt8]
+        var pos = 0
+
+        mutating func fields() -> [Int: Value]? {
+            var result: [Int: Value] = [:]
+            while pos < bytes.count {
+                guard let (type, tag) = readHead() else { return nil }
+                if type == 11 { break }
+                guard let value = readValue(type: type) else { return nil }
+                result[tag] = value
+            }
+            return result
+        }
+
+        mutating func readHead() -> (UInt8, Int)? {
+            guard pos < bytes.count else { return nil }
+            let b = bytes[pos]; pos += 1
+            let type = b & 0x0F
+            var tag = Int(b >> 4)
+            if tag == 15 {
+                guard pos < bytes.count else { return nil }
+                tag = Int(bytes[pos]); pos += 1
+            }
+            return (type, tag)
+        }
+
+        mutating func take(_ count: Int) -> [UInt8]? {
+            guard count >= 0, pos + count <= bytes.count else { return nil }
+            defer { pos += count }
+            return Array(bytes[pos..<(pos + count)])
+        }
+
+        mutating func readIntBytes(_ count: Int) -> Int64? {
+            guard let raw = take(count) else { return nil }
+            var value: Int64 = raw.first.map { $0 & 0x80 != 0 ? -1 : 0 } ?? 0
+            for byte in raw { value = (value << 8) | Int64(byte) }
+            return value
+        }
+
+        mutating func readValue(type: UInt8) -> Value? {
+            switch type {
+            case 0: return readIntBytes(1).map(Value.int)
+            case 1: return readIntBytes(2).map(Value.int)
+            case 2: return readIntBytes(4).map(Value.int)
+            case 3: return readIntBytes(8).map(Value.int)
+            case 4: return take(4) == nil ? nil : .other
+            case 5: return take(8) == nil ? nil : .other
+            case 6, 7:
+                guard let len = type == 6 ? readIntBytes(1) : readIntBytes(4),
+                      let raw = take(Int(len)) else { return nil }
+                return .string(String(decoding: raw, as: UTF8.self))
+            case 8:
+                guard let (countType, countTag) = readHead(), countTag == 0,
+                      let count = readCount(type: countType) else { return nil }
+                var entries: [String: Value] = [:]
+                for _ in 0..<count {
+                    guard let (kt, _) = readHead(), let key = readValue(type: kt),
+                          case .string(let name) = key,
+                          let (vt, _) = readHead(), let value = readValue(type: vt)
+                    else { return nil }
+                    entries[name] = value
+                }
+                return .map(entries)
+            case 9:
+                guard let (countType, countTag) = readHead(), countTag == 0,
+                      let count = readCount(type: countType) else { return nil }
+                for _ in 0..<count {
+                    guard let (et, _) = readHead(), readValue(type: et) != nil else { return nil }
+                }
+                return .other
+            case 10:
+                return fields().map(Value.struct)
+            case 12:
+                return .int(0)
+            case 13:
+                guard let (elemType, _) = readHead(), elemType == 0,
+                      let (countType, countTag) = readHead(), countTag == 0,
+                      let count = readCount(type: countType),
+                      let raw = take(count) else { return nil }
+                return .bytes(Data(raw))
+            default:
+                return nil
+            }
+        }
+
+        /// map/list/simplelist 的元素个数（个数 head 的类型由调用方传入）。
+        mutating func readCount(type: UInt8) -> Int? {
+            guard let value = readValue(type: type),
+                  case .int(let count) = value, count >= 0 else { return nil }
+            return Int(count)
+        }
     }
 }
