@@ -3,12 +3,20 @@ import Foundation
 /// 快手直播客户端。
 ///
 /// 接口移植自 PureLive (liuchuancong/pure_live) 的
-/// `kuaishou_site.dart`，2026-12-23 实测匿名可用（无需登录 Cookie）：
+/// `kuaishou_site.dart`，匿名可用（无需登录 Cookie）：
 /// 推荐 `live_api/home/list`、分类 `live_api/category/data`、
 /// 分类房间 `live_api/gameboard|non-gameboard/list`、
-/// 搜索主播 `live_api/search/author`，播放地址从房间页
-/// `window.__INITIAL_STATE__` 的 `liveroom.playList[0].liveStream.playUrls`
-/// 解析（签名 FLV，点开时现取）。
+/// 搜索主播 `live_api/search/author`。
+///
+/// 取流优先用列表接口自带的 `playUrls`（签名 FLV，实测匿名可播、
+/// 签名有效期约十几小时，缓存 30 分钟）：2026-12-24 实测房间页
+/// `window.__INITIAL_STATE__` 与 `live_api/liveroom/livedetail`
+/// 对匿名请求返回风控占位（`errorType`「请求过快」/ `result=2`，
+/// `liveStream` 与 `author` 为空、`isLiving=false`），此前代码把
+/// 占位当未开播，导致所有房间都报「房间未开播」。列表没有地址时
+/// （搜索进入）才走 livedetail / 房间页，并把风控占位与真未开播
+/// 分开报错。注意列表项的 `living` 字段在播房间也是 `false`，
+/// 不能拿它判定开播。
 ///
 /// 房间标识用复合 id `authorId|liveStreamId`：authorId 拼房间页取流，
 /// liveStreamId 给弹幕增量 feed 用；搜索结果没有 liveStreamId 时
@@ -34,6 +42,36 @@ enum KuaishouLive {
 
     private static func composite(authorId: String, liveStreamId: String) -> String {
         liveStreamId.isEmpty ? authorId : "\(authorId)|\(liveStreamId)"
+    }
+
+    // MARK: - 列表 playUrls 缓存
+
+    /// 列表接口（推荐/分类）每项自带签名 `playUrls`，解析房间时
+    /// 按复合 id 与 authorId 各存一份，点开时直接取流，不再依赖
+    /// 易被风控的房间页。签名实测约十几小时有效，只缓存 30 分钟，
+    /// 过期后回落到 livedetail / 房间页现取。
+    private static let cacheLock = NSLock()
+    private static var playURLCache: [String: (raw: Any, at: Date)] = [:]
+
+    private static func cachePlayURLs(roomId: String, authorId: String, raw: Any?) {
+        guard let raw, bestRepresentation(raw) != nil else { return }
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if playURLCache.count > 300 { playURLCache.removeAll() }
+        let entry = (raw: raw, at: Date())
+        playURLCache[roomId] = entry
+        playURLCache[authorId] = entry
+    }
+
+    private static func cachedPlayURLs(roomId: String) -> Any? {
+        // 复合 id 精确到场次；只有 authorId（搜索进入）时才用
+        // authorId 键，避免主播重开一场后拿到旧场次地址。
+        let key = liveStreamId(of: roomId).isEmpty ? authorId(of: roomId) : roomId
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard let entry = playURLCache[key],
+              Date().timeIntervalSince(entry.at) < 1800 else { return nil }
+        return entry.raw
     }
 
     // MARK: - 分类
@@ -111,9 +149,11 @@ enum KuaishouLive {
         let authorId = liveStr(author["id"])
         guard !authorId.isEmpty else { return nil }
         let poster = liveStr(item["poster"])
+        let roomId = composite(authorId: authorId, liveStreamId: liveStr(item["id"]))
+        cachePlayURLs(roomId: roomId, authorId: authorId, raw: item["playUrls"])
         return LiveRoomItem(
             platform: .kuaishou,
-            roomId: composite(authorId: authorId, liveStreamId: liveStr(item["id"])),
+            roomId: roomId,
             title: {
                 let caption = liveStr(item["caption"])
                 if !caption.isEmpty { return caption }
@@ -174,24 +214,69 @@ enum KuaishouLive {
 
     // MARK: - 播放
 
-    /// 房间页现取签名 FLV，取 h264 最高档（蓝光约 8M，不封顶）。
+    /// 取签名 FLV 最高档（蓝光约 8M，不封顶）：先用列表缓存的
+    /// `playUrls`，没有再走 livedetail / 房间页现取。
     static func playStream(roomId: String) async throws -> LivePlayStream {
         let authorId = authorId(of: roomId)
         guard !authorId.isEmpty else { throw LivePlatformError("快手房间号无效") }
+        if let raw = cachedPlayURLs(roomId: roomId),
+           let best = bestRepresentation(raw),
+           let stream = makeStream(best: best, authorId: authorId) {
+            return stream
+        }
+        do {
+            return try await liveDetailStream(authorId: authorId)
+        } catch let error as LivePlatformError where error.message.contains("未开播") {
+            throw error
+        } catch {
+            // 风控/网络失败不下结论，继续走房间页。
+        }
         let room = try await loadRoom(authorId: authorId)
         let liveStream = liveDict(room["liveStream"])
         let living = (room["isLiving"] as? Bool) ?? (liveInt(room["isLiving"]) == 1)
         guard living else { throw LivePlatformError("快手房间未开播") }
         guard let best = bestRepresentation(liveStream["playUrls"]),
-              let url = URL(string: best.url) else {
+              let stream = makeStream(best: best, authorId: authorId) else {
             throw LivePlatformError("快手未返回播放地址，房间可能未开播")
         }
+        return stream
+    }
+
+    private static func makeStream(
+        best: (url: String, name: String), authorId: String
+    ) -> LivePlayStream? {
+        guard let url = URL(string: best.url) else { return nil }
         return LivePlayStream(
             url: url,
             headers: ["User-Agent": userAgent,
                       "Referer": "https://live.kuaishou.com/u/\(authorId)"],
             qualityName: best.name
         )
+    }
+
+    /// 网页端房间详情接口。风控时返回 `result=2` 且 `playUrls`
+    /// 为空壳（h264/hevc 均为空对象），此时抛错让调用方回落到
+    /// 房间页；只有 `result=1` 且主播信息完整、未在播才算真未开播，
+    /// 其余情况不下未开播结论。
+    private static func liveDetailStream(authorId: String) async throws -> LivePlayStream {
+        var h = headers()
+        h["Referer"] = "https://live.kuaishou.com/u/\(authorId)"
+        let json = try await LiveHTTP.json(
+            url: "https://live.kuaishou.com/live_api/liveroom/livedetail?principalId=\(LiveHTTP.enc(authorId))",
+            headers: h
+        )
+        let data = liveDict(json["data"])
+        let liveStream = liveDict(data["liveStream"])
+        if let best = bestRepresentation(liveStream["playUrls"]),
+           let stream = makeStream(best: best, authorId: authorId) {
+            return stream
+        }
+        let author = liveDict(data["author"])
+        let living = (author["living"] as? Bool) ?? (liveInt(author["living"]) == 1)
+        if liveInt(data["result"]) == 1, !author.isEmpty, !living {
+            throw LivePlatformError("快手房间未开播")
+        }
+        throw LivePlatformError("快手接口被风控（请求过快），稍后再试")
     }
 
     /// 弹幕 feed 需要的 liveStreamId；复合 id 里没有时从房间页补。
@@ -223,6 +308,13 @@ enum KuaishouLive {
                 let playList = (liveDict(state["liveroom"])["playList"] as? [Any]) ?? []
                 guard let first = playList.first as? [String: Any] else {
                     throw LivePlatformError("快手房间不存在或未开播")
+                }
+                // 风控占位：playList[0] 存在但 liveStream/author 均为空、
+                // isLiving=false、errorType「请求过快」。不能当未开播，
+                // 抛错走重试（带上刚下发的 did Cookie 再试一次）。
+                if liveDict(first["liveStream"]).isEmpty,
+                   liveDict(first["author"]).isEmpty {
+                    throw LivePlatformError("快手接口被风控（请求过快），稍后再试")
                 }
                 return first
             } catch {
