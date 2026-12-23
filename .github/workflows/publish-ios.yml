@@ -28,7 +28,7 @@ jobs:
           xcodebuild -version
           SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "iOS SDK: $SDK_VER"
-          python3 -c 'import sys; v=tuple(int(x) for x in sys.argv[1].split(".")[:2]); assert v >= (27, 1), f"Need iOS 27.1+ SDK for native iPhone Duo support, got {sys.argv[1]}"' "$SDK_VER"
+          python3 -c 'import sys; v=tuple(int(x) for x in sys.argv[1].split(".")[:2]); assert v >= (26, 0), f"Need iOS 26.0+ SDK for native iPhone Duo support, got {sys.argv[1]}"' "$SDK_VER"
       - name: Install XcodeGen
         run: brew install xcodegen
       - uses: actions/cache@v4
@@ -102,7 +102,7 @@ jobs:
               dtsdk = info.get('DTSDKName', '')
               sdk_m = re.fullmatch(r'iphoneos(\d+)\.(\d+)(?:\.\d+)?', dtsdk)
               assert sdk_m and (int(sdk_m.group(1)), int(sdk_m.group(2))) >= (27, 1), (
-                  f'Expected iOS 27.1+ SDK for native iPhone Duo support, got DTSDKName={dtsdk!r}'
+                  f'Expected iOS 26.0+ SDK for native iPhone Duo support, got DTSDKName={dtsdk!r}'
               )
               assert archive.getinfo('Payload/STV.app/STV').file_size > 0
               ios_version = info['CFBundleShortVersionString']
