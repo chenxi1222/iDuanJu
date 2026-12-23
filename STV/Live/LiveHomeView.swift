@@ -260,10 +260,12 @@ struct LiveHomeView: View {
     /// unlike dart_simple_live which keys favorites by line URL).
     @State private var favorites: Set<String> = []
     @State private var showFavoritesOnly = false
-    /// Channel probe status by channel URL: 1 fast, 2 slow, 3 dead
-    /// (borrowed from dart_simple_live's lineStatus probe).
-    @State private var lineStatus: [String: Int] = [:]
-    @State private var probeTask: Task<Void, Never>?
+    // No channel probing: the yang relay enforces a single concurrent
+    // stream per IP and serves a 「请勿多开，保持唯一」 slate to extra
+    // opens. Range-GETting every channel URL for a status dot counted as
+    // opening 128 streams, and the still-running probe overlapped the
+    // tapped channel's playback, so the player showed that slate.
+    // Never request a channel's stream URL except to play it.
 
     private static let favoritesKey = "stv.live.favoriteChannels"
 
@@ -498,11 +500,6 @@ struct LiveHomeView: View {
                 Text(ch.name).dsFont(15, .medium, relativeTo: .body)
                     .foregroundStyle(STVTheme.text).lineLimit(1)
                 HStack(spacing: 5) {
-                    if let status = lineStatus[ch.url] {
-                        Circle()
-                            .fill(status == 1 ? Color.green : status == 2 ? Color.orange : Color.red)
-                            .frame(width: 7, height: 7)
-                    }
                     Text(LivePlaylist.displayGroup(ch.group))
                         .dsFont(12, relativeTo: .caption)
                         .foregroundStyle(STVTheme.secondary).lineLimit(1)
@@ -591,45 +588,6 @@ struct LiveHomeView: View {
                 selectedRegion = nil; selectedGroup = nil
             }
             if let g = selectedGroup, !fetched.contains(where: { $0.group == g }) { selectedGroup = nil }
-            startProbe(fetched)
-        }
-    }
-
-    /// Probe each channel (Range GET, first byte only, 8 at a time)
-    /// and paint a status dot.
-    private func startProbe(_ list: [LiveChannel]) {
-        probeTask?.cancel()
-        lineStatus = [:]
-        probeTask = Task {
-            for chunkStart in stride(from: 0, to: list.count, by: 8) {
-                if Task.isCancelled { return }
-                let chunk = Array(list[chunkStart..<min(chunkStart + 8, list.count)])
-                await withTaskGroup(of: (String, Int).self) { group in
-                    for ch in chunk {
-                        group.addTask { (ch.url, await Self.probe(ch)) }
-                    }
-                    for await (url, status) in group {
-                        if !Task.isCancelled { lineStatus[url] = status }
-                    }
-                }
-            }
-        }
-    }
-
-    private static func probe(_ ch: LiveChannel) async -> Int {
-        guard let url = URL(string: ch.url) else { return 3 }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 5
-        req.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
-        for (key, value) in ch.headers { req.setValue(value, forHTTPHeaderField: key) }
-        let start = Date()
-        do {
-            let (bytes, response) = try await URLSession.shared.bytes(for: req)
-            if let http = response as? HTTPURLResponse, http.statusCode >= 400 { return 3 }
-            for try await _ in bytes { break } // first byte is enough
-            return Date().timeIntervalSince(start) < 2 ? 1 : 2
-        } catch {
-            return 3
         }
     }
 }
