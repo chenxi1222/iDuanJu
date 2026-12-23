@@ -1,4 +1,5 @@
 import SwiftUI
+import BackgroundTasks
 
 /// One playable channel parsed from an extended-M3U playlist.
 /// `url`/`headers` are the channel's only line (yang-1989 playlist).
@@ -192,7 +193,7 @@ enum LivePlaylist {
         return out
     }
 
-    static func fetch(_ urlString: String) async throws -> [LiveChannel] {
+    static func fetchText(_ urlString: String) async throws -> String {
         guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
               url.scheme?.lowercased() == "https" else {
             throw LivePlaylistError.badURL
@@ -207,7 +208,11 @@ enum LivePlaylist {
         }
         let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
         guard text.contains("#EXTINF") || text.contains("#genre#") else { throw LivePlaylistError.notPlaylist }
-        return parse(text, baseURL: url)
+        return text
+    }
+
+    static func fetch(_ urlString: String) async throws -> [LiveChannel] {
+        parse(try await fetchText(urlString), baseURL: URL(string: urlString))
     }
 
     /// Bundled copy of the yang-1989 playlist (128 channels). The online
@@ -219,10 +224,75 @@ enum LivePlaylist {
         return parse(text, baseURL: URL(string: defaultURL))
     }
 
-    /// Online playlist when reachable, bundled copy otherwise.
-    static func loadChannels() async -> [LiveChannel] {
-        if let online = try? await fetch(defaultURL), !online.isEmpty { return online }
-        return bundled()
+    // MARK: - 定时后台刷新订阅
+    //
+    // The yang playlist is a subscription: refresh it every 6 hours without
+    // the user pulling to refresh. Three triggers share `refreshIfStale()`:
+    // an hourly check while the app runs (直播页), returning to foreground,
+    // and a BGAppRefreshTask while the app is closed (system-scheduled, so
+    // the exact time is up to iOS). A successful fetch is cached on disk;
+    // failures keep the last good cache, then the bundled copy.
+
+    static let backgroundTaskID = "com.local.STV.live-playlist-refresh"
+    static let refreshInterval: TimeInterval = 6 * 60 * 60
+    private static let lastRefreshKey = "stv.live.playlistLastRefresh"
+
+    private static var cacheURL: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("live-playlist-cache.m3u")
+    }
+
+    private static var isStale: Bool {
+        let last = UserDefaults.standard.double(forKey: lastRefreshKey)
+        return last <= 0 || Date().timeIntervalSince1970 - last >= refreshInterval
+    }
+
+    /// Last successfully fetched playlist from disk, if any.
+    static func cached() -> [LiveChannel] {
+        guard let url = cacheURL, let text = try? String(contentsOf: url, encoding: .utf8)
+        else { return [] }
+        return parse(text, baseURL: URL(string: defaultURL))
+    }
+
+    private static func saveCache(_ text: String) {
+        guard let url = cacheURL else { return }
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastRefreshKey)
+    }
+
+    /// Fetch + cache the subscription now. Returns the channels on success.
+    @discardableResult
+    static func refreshNow() async -> [LiveChannel]? {
+        guard let text = try? await fetchText(defaultURL) else { return nil }
+        let channels = parse(text, baseURL: URL(string: defaultURL))
+        guard !channels.isEmpty else { return nil }
+        saveCache(text)
+        return channels
+    }
+
+    /// Refresh only when the cache is older than `refreshInterval`.
+    static func refreshIfStale() async {
+        guard isStale else { return }
+        await refreshNow()
+    }
+
+    /// Ask iOS to wake the app later for the next refresh. Re-submitting
+    /// replaces the pending request, so calling this often is harmless.
+    static func scheduleBackgroundRefresh(after delay: TimeInterval = refreshInterval) {
+        let request = BGAppRefreshTaskRequest(identifier: backgroundTaskID)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: delay)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    /// Fresh cache first; online fetch when stale (or forced by pull-to-
+    /// refresh); stale cache, then bundled copy, when the fetch fails.
+    static func loadChannels(force: Bool = false) async -> [LiveChannel] {
+        let cache = cached()
+        if !force, !cache.isEmpty, !isStale { return cache }
+        if let online = await refreshNow() { return online }
+        return cache.isEmpty ? bundled() : cache
     }
 }
 
@@ -353,12 +423,12 @@ struct LiveHomeView: View {
                     DSLoading(label: "正在拉取频道清单…").padding(.top, 60)
                 } else if let error, channels.isEmpty {
                     DSEmptyState("频道清单拉取失败", systemImage: "antenna.radiowaves.left.and.right",
-                                 message: error, actionTitle: "重试") { Task { await load() } }
+                                 message: error, actionTitle: "重试") { Task { await load(force: true) } }
                         .padding(.top, 60)
                 } else if channels.isEmpty {
                     DSEmptyState("没有可播放的频道", systemImage: "tv.slash",
                                  message: "清单里没有可播放的频道，下拉刷新试试。",
-                                 actionTitle: "刷新清单") { Task { await load() } }
+                                 actionTitle: "刷新清单") { Task { await load(force: true) } }
                         .padding(.top, 60)
                 } else {
                     if let error {
@@ -384,8 +454,20 @@ struct LiveHomeView: View {
             .compatScrollContent()
         }
         .scrollIndicators(.hidden)
-        .refreshable { await load() }
+        .refreshable { await load(force: true) }
         .task { if channels.isEmpty { await load() } }
+        .task {
+            // 定时刷新：App 开着时每小时检查一次，清单超过 6 小时就自动拉新。
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3600))
+                await load()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIApplication.willEnterForegroundNotification)) { _ in
+            // 后台期间刷新过/已过期：回前台立刻对齐最新清单。
+            Task { await load() }
+        }
         .navigationDestination(item: $playing) { ch in
             LivePlayerView(channels: channels, start: ch)
         }
@@ -417,7 +499,7 @@ struct LiveHomeView: View {
                 .ymControlSurface(Capsule(style: .continuous), floating: true)
                 if section == .tv {
                 Menu {
-                    Button { Task { await load() } } label: { Label("刷新清单", systemImage: "arrow.clockwise") }
+                    Button { Task { await load(force: true) } } label: { Label("刷新清单", systemImage: "arrow.clockwise") }
                     Button { openURLSettings() } label: { Label("直播设置", systemImage: "gearshape") }
                 } label: {
                     HStack(spacing: 5) {
@@ -567,7 +649,7 @@ struct LiveHomeView: View {
         showURLSettings = true
     }
 
-    private func load() async {
+    private func load(force: Bool = false) async {
         Task { epg = await LiveEPG.cachedFetch(epgURL) }
         // VPS tvproxy is deleted; drop any stored token so nothing routes there.
         UserDefaults.standard.removeObject(forKey: "stv.live.proxyToken")
@@ -577,12 +659,16 @@ struct LiveHomeView: View {
         if loading { return }
         loading = true
         defer { loading = false }
-        let fetched = await LivePlaylist.loadChannels()
+        let fetched = await LivePlaylist.loadChannels(force: force)
         if fetched.isEmpty {
             error = "频道清单拉取失败"
         } else {
-            channels = fetched
             error = nil
+            // 定时/回前台刷新只更新磁盘缓存；正在播放时不动当前列表，
+            // 免得播放器被重建打断，退出后下一次 load 自然用新清单。
+            // 清单没变化时也不重排列表。
+            guard playing == nil, fetched != channels else { return }
+            channels = fetched
             if let r = selectedRegion,
                !fetched.contains(where: { LivePlaylist.region(forGroup: $0.group) == r }) {
                 selectedRegion = nil; selectedGroup = nil

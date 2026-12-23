@@ -55,6 +55,9 @@ struct STVApp: App {
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
                     await WebDAVSync.shared.autoSyncIfNeeded()
                     await PluginStore.shared.autoRefreshSubscriptionsIfNeeded()
+                    // 电视清单订阅：启动时过期补刷，并预约后台定时刷新。
+                    await LivePlaylist.refreshIfStale()
+                    LivePlaylist.scheduleBackgroundRefresh()
                     #if DEBUG
                     // `STV_CF_SELFTEST=<url>`: run the silent solver against a public CF JS-challenge page and
                     // re-request it with URLSession (synced cookie + learned UA); results go to 站点诊断日志.
@@ -75,10 +78,14 @@ struct STVApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                     Task {
                         await PluginStore.shared.autoRefreshSubscriptionsIfNeeded()
+                        // 电视清单订阅：过期（>6 小时）就补刷一次。
+                        await LivePlaylist.refreshIfStale()
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
                     SourceGate.shared.relock()
+                    // 电视清单订阅：预约系统后台唤醒刷新（iOS 决定实际时刻）。
+                    LivePlaylist.scheduleBackgroundRefresh()
                     Task {
                         await AppBackup.writeAutoBackupIfNeeded()
                         await WebDAVSync.shared.autoSyncIfNeeded()
@@ -88,6 +95,12 @@ struct STVApp: App {
             }
             .ignoresSafeArea()
             .persistentSystemOverlays(statusBar.homeIndicatorAutoHidden ? .hidden : .automatic)
+        }
+        // 电视清单订阅后台刷新：App 关着时 iOS 唤醒拉新清单存缓存，
+        // 下次打开直接是最新频道。每次执行后预约下一次。
+        .backgroundTask(.appRefresh(LivePlaylist.backgroundTaskID)) {
+            let ok = await LivePlaylist.refreshNow() != nil
+            LivePlaylist.scheduleBackgroundRefresh(after: ok ? LivePlaylist.refreshInterval : 3600)
         }
     }
 }
