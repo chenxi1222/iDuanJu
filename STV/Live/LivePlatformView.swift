@@ -43,7 +43,7 @@ struct LivePlatformView: View {
                         Text(error).dsFont(13, relativeTo: .footnote)
                             .foregroundStyle(STVTheme.accentWarm).padding(.horizontal, 16)
                     }
-                    LazyVGrid(columns: columns, spacing: 16) {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                         ForEach(rooms) { room in
                             Button { playing = room } label: { roomCard(room) }
                                 .buttonStyle(PressScale(scale: 0.98))
@@ -105,19 +105,21 @@ struct LivePlatformView: View {
     private func roomCard(_ room: LiveRoomItem) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             ZStack(alignment: .bottomLeading) {
-                Group {
-                    if room.cover.isEmpty {
-                        Image(systemName: "play.tv").font(.system(size: 26))
-                            .foregroundStyle(STVTheme.tertiary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        CoverView(url: room.cover, corner: 10, maxPixelSize: CoverPixels.wide)
+                // Fixed 16:9 box; cover fills and crops inside it so
+                // portrait/odd-ratio covers never change card height.
+                Color.clear
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .frame(maxWidth: .infinity)
+                    .background(STVTheme.elevated.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay {
+                        if room.cover.isEmpty {
+                            Image(systemName: "play.tv").font(.system(size: 26))
+                                .foregroundStyle(STVTheme.tertiary)
+                        } else {
+                            CoverView(url: room.cover, corner: 0, maxPixelSize: CoverPixels.wide)
+                        }
                     }
-                }
-                .aspectRatio(16.0 / 9.0, contentMode: .fill)
-                .frame(maxWidth: .infinity)
-                .background(STVTheme.elevated.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 if room.online > 0 {
                     Text(Self.heatText(room.online))
                         .dsFont(11, .semibold, relativeTo: .caption)
@@ -127,12 +129,18 @@ struct LivePlatformView: View {
                         .padding(6)
                 }
             }
+            // Always reserve two lines so one-line and two-line titles
+            // keep the anchor row (and the whole card) the same height.
             Text(room.title.isEmpty ? room.anchor : room.title)
                 .dsFont(14, .medium, relativeTo: .body)
-                .foregroundStyle(STVTheme.text).lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .foregroundStyle(STVTheme.text)
+                .lineLimit(2, reservesSpace: true)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             HStack(spacing: 5) {
-                if !room.avatar.isEmpty {
+                if room.avatar.isEmpty {
+                    Circle().fill(STVTheme.elevated.opacity(0.6))
+                        .frame(width: 18, height: 18)
+                } else {
                     CoverView(url: room.avatar, corner: 9, maxPixelSize: CoverPixels.thumb)
                         .frame(width: 18, height: 18).clipShape(Circle())
                 }
@@ -144,7 +152,9 @@ struct LivePlatformView: View {
             }
             .dsFont(12, relativeTo: .caption)
             .foregroundStyle(STVTheme.secondary)
+            .frame(height: 18)
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
     }
 
@@ -252,6 +262,18 @@ private struct LivePlatformPlayerView: View {
             case .douyu: stream = try await DouyuLive.playStream(roomId: list[i].roomId)
             case .huya: stream = try await HuyaLive.playStream(roomId: list[i].roomId)
             }
+            // 走本地 HLS/FLV 代理：防盗链头（UA/Referer）由代理带给
+            // 播放列表与每个分片，AVURLAssetHTTPHeaderFieldsKey 只保证
+            // 首个请求；direct 直连上游，避免 Surge 等系统代理把国内
+            // CDN 流量绕到境外出口被 403。代理起不来才回退直连+头。
+            if stream.url.pathExtension.lowercased() == "m3u8",
+               let proxied = LocalHLSProxy.shared.playlistURL(
+                   stream.url.absoluteString, headers: stream.headers,
+                   strip: false, budget: 0, direct: true),
+               let pu = URL(string: proxied) {
+                return .direct(pu)
+            }
+            // 斗鱼 FLV 不走分片代理（直播流不支持 Range），直连+头。
             return .remote(stream.url, stream.headers)
         })
     }

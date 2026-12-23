@@ -20,6 +20,19 @@ struct LiveChannel: Identifiable, Hashable {
 enum LivePlaylist {
     static let defaultURL = "https://iptv.445569.xyz/live.m3u"
     static let urlDefaultsKey = "stv.live.playlistURL"
+    static let proxyTokenKey = "stv.live.proxyToken"
+    /// Domestic VPS relay for TV live (http sources + anti-leech headers).
+    /// Token is user-filled in settings, never hardcoded (public repo).
+    static let proxyBase = "http://119.91.32.82:9322"
+    static func proxied(_ raw: String) -> URL? {
+        let token = UserDefaults.standard.string(forKey: proxyTokenKey) ?? ""
+        guard !token.isEmpty else { return URL(string: raw) }
+        let b64 = Data(raw.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return URL(string: "\(proxyBase)/p?t=\(token)&u=\(b64)")
+    }
 
     private static let signedKeys: Set<String> = [
         "sign", "signature", "sig", "token", "access_token", "auth", "auth_key",
@@ -27,12 +40,30 @@ enum LivePlaylist {
         "expire", "expires", "expiry", "volcsecret", "volctime", "s_anchor",
     ]
 
+    /// Platform live-stream groups mixed into TV playlists (斗鱼直播、虎牙直播…).
+    /// The user doesn't want them in 电视直播 — platform rooms have their own
+    /// tabs. Matched by explicit platform names so normal TV groups that
+    /// merely contain 直播 (e.g. 体育直播) are never dropped.
+    private static let platformLiveNames: Set<String> = [
+        "tiktok", "twitch", "yy", "快手", "抖音", "斗鱼", "虎牙", "酷狗",
+        "bilibili", "哔哩哔哩", "小红书", "微博", "youtube", "facebook",
+        "instagram", "花椒", "映客", "陌陌", "一直播", "淘宝", "京东",
+    ]
+
+    static func isPlatformLiveGroup(_ group: String) -> Bool {
+        // Strip emoji/decoration/spaces, e.g. "🔥 斗鱼直播" -> "斗鱼直播".
+        let name = group.lowercased().filter { $0.isLetter || $0.isNumber }
+        if name.contains("tg频道") || name.contains("telegram") { return true }
+        if platformLiveNames.contains(name) { return true }
+        guard name.hasSuffix("直播") else { return false }
+        return platformLiveNames.contains(String(name.dropLast(2)))
+    }
+
     static func isPlayable(_ raw: String) -> Bool {
         guard let c = URLComponents(string: raw),
-              c.scheme?.lowercased() == "https",
+              ["http", "https"].contains(c.scheme?.lowercased() ?? ""),
               let host = c.host, !host.isEmpty,
-              c.user == nil, c.password == nil,
-              c.port == nil || c.port == 443 else { return false }
+              c.user == nil, c.password == nil else { return false }
         for item in c.queryItems ?? [] {
             let k = item.name.lowercased()
             if signedKeys.contains(k) || k.hasPrefix("x-amz-") || k.hasPrefix("x-goog-") { return false }
@@ -97,7 +128,8 @@ enum LivePlaylist {
                 continue
             } else {
                 defer { pending = nil }
-                guard let p = pending, !p.name.isEmpty, isPlayable(line) else { continue }
+                guard let p = pending, !p.name.isEmpty, !isPlatformLiveGroup(p.group),
+                      isPlayable(line) else { continue }
                 out.append(LiveChannel(index: out.count, name: p.name, group: p.group,
                                        logo: p.logo, url: line, headers: p.headers))
             }
@@ -148,6 +180,8 @@ struct LiveHomeView: View {
     @State private var playing: LiveChannel?
     @State private var showURLSettings = false
     @State private var draftURL = ""
+    @AppStorage(LivePlaylist.proxyTokenKey) private var proxyToken = ""
+    @State private var draftProxyToken = ""
     /// Flat top-level sections: 电视直播 (M3U) alongside the four platforms.
     @State private var section: LiveSection = .tv
     @State private var searchNonce = 0
@@ -364,7 +398,13 @@ struct LiveHomeView: View {
                 } header: {
                     Text("M3U 清单地址")
                 } footer: {
-                    Text("只保留 https、443 端口、无签名参数的频道，其余会自动过滤。默认清单：\(LivePlaylist.defaultURL)")
+                    Text("http/https 频道均保留（平台直播分组已过滤），播放可经代理中转。默认清单：\(LivePlaylist.defaultURL)")
+                }
+                Section {
+                    TextField("代理 token（留空直连）", text: $draftProxyToken)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                } header: { Text("电视直播代理") } footer: {
+                    Text("填入后电视直播经国内 VPS 中转，http 源（如央视）也能播。")
                 }
                 if draftURL != LivePlaylist.defaultURL {
                     Section {
@@ -381,6 +421,7 @@ struct LiveHomeView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存并拉取") {
                         playlistURL = draftURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                        proxyToken = draftProxyToken.trimmingCharacters(in: .whitespacesAndNewlines)
                         showURLSettings = false
                         selectedGroup = nil
                         Task { await load() }
@@ -394,6 +435,7 @@ struct LiveHomeView: View {
 
     private func openURLSettings() {
         draftURL = playlistURL
+        draftProxyToken = proxyToken
         showURLSettings = true
     }
 
@@ -435,7 +477,7 @@ private struct LivePlayerView: View {
         detail.isLive = true
         let byIndex = channels
         return PlayerScreen(series: series, startIndex: start.index, detail: detail, resolve: { i in
-            guard byIndex.indices.contains(i), let url = URL(string: byIndex[i].url) else {
+            guard byIndex.indices.contains(i), let url = LivePlaylist.proxied(byIndex[i].url) else {
                 throw LivePlaylistError.badURL
             }
             return .remote(url, byIndex[i].headers)

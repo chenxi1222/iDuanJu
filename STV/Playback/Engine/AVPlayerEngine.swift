@@ -16,6 +16,24 @@ import UIKit
     final class Surface: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+        private var lastLayoutSize = CGSize.zero
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            // Rotation/resize: AVPlayerLayer sometimes keeps a stale videoRect for the old
+            // bounds and the picture vanishes until videoGravity is toggled by hand.
+            // Re-apply gravity on every size change so the rect is recomputed immediately.
+            guard bounds.size != lastLayoutSize, bounds.width > 1, bounds.height > 1 else { return }
+            lastLayoutSize = bounds.size
+            let gravity = playerLayer.videoGravity
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            playerLayer.frame = bounds
+            playerLayer.videoGravity = gravity == .resizeAspectFill ? .resizeAspect : .resizeAspectFill
+            playerLayer.videoGravity = gravity
+            playerLayer.setNeedsDisplay()
+            CATransaction.commit()
+        }
     }
 
     let player: AVQueuePlayer = {

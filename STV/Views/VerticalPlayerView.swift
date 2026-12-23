@@ -471,7 +471,18 @@ struct PlayerScreen: View {
             }
         }
         
-        .compatOnChange(of: landscape) { l in if !l { locked = false }; panel = nil }
+        .compatOnChange(of: landscape) { l in
+            if !l { locked = false }
+            panel = nil
+            // Rotation changes page height; a stale feed offset would strand the video
+            // layer off-screen (FeedDrift). Snap back to settled so drift returns to 0.
+            feedSettled = true
+            if let cur = co.current {
+                let h = UIApplication.shared.connectedScenes
+                    .compactMap { ($0 as? UIWindowScene)?.keyWindow?.bounds.height }.first ?? 0
+                if h > 1 { feed.y = CGFloat(cur) * h }
+            }
+        }
         .sheet(item: $verifyTarget) { t in
             SiteVerifySheet(target: t) {
                 if let pid = t.source.pluginID { PluginVerifyHost.shared.clearCooldown(for: pid) }

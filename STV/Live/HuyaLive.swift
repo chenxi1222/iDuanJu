@@ -187,14 +187,23 @@ enum HuyaLive {
             }
         }
 
-        // 线路顺序：TX 优先，其次 AL / HS，其余保持原序。
-        // https 实测 TX 线路通；AL / HS 的 https 未逐一验证。
+        // 线路顺序：TX 优先，其次 HS / AL（2026-12-23 实测 AL 线路
+        // https 返回 403、HS 时通时不通，TX 稳定）。逐线探测播放列表，
+        // 选第一条真正返回 #EXTM3U 的，避免把 403 线路交给播放器
+        // （真机报片源拒绝访问 -1102/-12660）。
         let ordered = lines.sorted { cdnRank(liveStr($0["sCdnType"])) < cdnRank(liveStr($1["sCdnType"])) }
+        var firstCandidate: URL?
         for line in ordered {
-            if let playURL = hlsURL(line: line, bitRate: bitRate) {
+            guard let playURL = hlsURL(line: line, bitRate: bitRate) else { continue }
+            if firstCandidate == nil { firstCandidate = playURL }
+            if await probePlaylist(playURL) {
                 return LivePlayStream(url: playURL, headers: mobileHeaders,
                                       qualityName: qualityName)
             }
+        }
+        if let firstCandidate {
+            return LivePlayStream(url: firstCandidate, headers: mobileHeaders,
+                                  qualityName: qualityName)
         }
 
         // 兜底：vStreamInfo 为空（或线路都拼不出可用地址）时，
@@ -209,10 +218,19 @@ enum HuyaLive {
     private static func cdnRank(_ cdnType: String) -> Int {
         switch cdnType.uppercased() {
         case "TX": return 0
-        case "AL": return 1
-        case "HS": return 2
+        case "HS": return 1
+        case "AL": return 2
         default: return 3
         }
+    }
+
+    /// 探测播放列表是否真的可达（带防盗链头请求，200 且为 m3u8）。
+    private static func probePlaylist(_ url: URL) async -> Bool {
+        guard let (data, http) = try? await LiveHTTP.data(
+            url: url.absoluteString, headers: mobileHeaders),
+              let http, http.statusCode == 200,
+              let text = String(data: data, encoding: .utf8) else { return false }
+        return text.contains("#EXTM3U")
     }
 
     /// 拼 HLS 地址：{sHlsUrl 换 https}/{sStreamName}.m3u8?{sHlsAntiCode}，
