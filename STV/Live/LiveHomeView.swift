@@ -22,6 +22,11 @@ struct LiveChannel: Identifiable, Hashable {
 /// credentials in the URL, and signed/expiring query parameters.
 enum LivePlaylist {
     static let defaultURL = "https://iptv.yang-1989.xyz/playlist.m3u"
+    /// Second subscription (522 platform-live channels: 虎牙/斗鱼/抖音/
+    /// 哔哩/歪歪/Twitch/SOOP…), merged into 电视直播 at the user's request
+    /// even though those platforms also have their own tabs.
+    static let extraURL = "https://live.yang-1989.eu.org/Live.m3u"
+    static let defaultURLs = [defaultURL, extraURL]
 
     private static let signedKeys: Set<String> = [
         "sign", "signature", "sig", "token", "access_token", "auth", "auth_key",
@@ -62,9 +67,12 @@ enum LivePlaylist {
         let hkTw = ["香港", "澳門", "澳门", "台灣", "台湾", "港台", "hongkong", "taiwan", "macau"]
         if hkTw.contains(where: { g.contains($0) }) { return "港台" }
         let domestic = ["中國", "中国", "央视", "央視", "卫视", "衛視", "咪視", "咪视",
-                        "地方", "省份", "cctv", "cgtn"]
+                        "地方", "省份", "cctv", "cgtn",
+                        // Second playlist's platform groups (虎牙「娱乐」etc.).
+                        "虎牙", "斗鱼", "抖音", "哔哩", "歪歪", "游戏"]
         if domestic.contains(where: { g.contains($0) }) { return "国内" }
         let foreign = ["国外", "國外", "海外", "国际", "國際", "美国", "美國", "英国", "英國",
+                       "twitch", "soop",
                        "日本", "韩国", "韓國", "法国", "法國", "德国", "德國", "印度", "泰国",
                        "泰國", "越南", "新加坡", "马来", "馬來", "印尼", "菲律宾", "菲律賓",
                        "俄罗斯", "俄羅斯", "加拿大", "澳大利亚", "澳大利亞", "欧洲", "歐洲",
@@ -215,13 +223,31 @@ enum LivePlaylist {
         parse(try await fetchText(urlString), baseURL: URL(string: urlString))
     }
 
-    /// Bundled copy of the yang-1989 playlist (128 channels). The online
-    /// address sits behind Cloudflare and 403s datacenter IPs, so the
-    /// bundled file is the reliable source; online refresh is best-effort.
+    /// Merge playlists in order, dropping duplicate stream URLs (the two
+    /// yang lists share the 温馨提示 entries, and the second list repeats
+    /// its announcement URL). Same channel on a different URL is a
+    /// different line and is kept. Indices are reassigned.
+    static func merged(_ lists: [[LiveChannel]]) -> [LiveChannel] {
+        var seen = Set<String>()
+        var out: [LiveChannel] = []
+        for list in lists {
+            for ch in list where seen.insert(ch.url).inserted {
+                out.append(LiveChannel(index: out.count, name: ch.name, group: ch.group,
+                                       logo: ch.logo, tvgName: ch.tvgName,
+                                       url: ch.url, headers: ch.headers))
+            }
+        }
+        return out
+    }
+
+    /// Bundled merged snapshot of both yang playlists (128 + 522 channels,
+    /// deduped). The online addresses sit behind Cloudflare and 403
+    /// datacenter IPs, so the bundled file is the reliable source; online
+    /// refresh is best-effort.
     static func bundled() -> [LiveChannel] {
         guard let url = Bundle.main.url(forResource: "live-playlist", withExtension: "m3u"),
               let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-        return parse(text, baseURL: URL(string: defaultURL))
+        return merged([parse(text, baseURL: URL(string: defaultURL))])
     }
 
     // MARK: - 定时后台刷新订阅
@@ -237,9 +263,12 @@ enum LivePlaylist {
     static let refreshInterval: TimeInterval = 6 * 60 * 60
     private static let lastRefreshKey = "stv.live.playlistLastRefresh"
 
-    private static var cacheURL: URL? {
+    /// One cache file per subscription, so a source that fails to refresh
+    /// keeps its own last good copy instead of dropping out of the merge.
+    private static func cacheURL(for index: Int) -> URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("live-playlist-cache.m3u")
+            .appendingPathComponent(index == 0 ? "live-playlist-cache.m3u"
+                                               : "live-playlist-cache-\(index + 1).m3u")
     }
 
     private static var isStale: Bool {
@@ -247,29 +276,65 @@ enum LivePlaylist {
         return last <= 0 || Date().timeIntervalSince1970 - last >= refreshInterval
     }
 
-    /// Last successfully fetched playlist from disk, if any.
-    static func cached() -> [LiveChannel] {
-        guard let url = cacheURL, let text = try? String(contentsOf: url, encoding: .utf8)
-        else { return [] }
-        return parse(text, baseURL: URL(string: defaultURL))
+    private static func cachedChannels(for index: Int) -> [LiveChannel] {
+        guard let url = cacheURL(for: index),
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        return parse(text, baseURL: URL(string: defaultURLs[index]))
     }
 
-    private static func saveCache(_ text: String) {
-        guard let url = cacheURL else { return }
+    /// Last successfully fetched playlists from disk, merged + deduped.
+    static func cached() -> [LiveChannel] {
+        merged(defaultURLs.indices.map { cachedChannels(for: $0) })
+    }
+
+    /// True when every subscription has a cached copy. An old install may
+    /// only have the first list cached; that must not count as fresh.
+    private static var cacheComplete: Bool {
+        defaultURLs.indices.allSatisfy { !cachedChannels(for: $0).isEmpty }
+    }
+
+    private static func saveCache(_ text: String, for index: Int) {
+        guard let url = cacheURL(for: index) else { return }
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? text.write(to: url, atomically: true, encoding: .utf8)
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastRefreshKey)
     }
 
-    /// Fetch + cache the subscription now. Returns the channels on success.
+    /// Fetch + cache both subscriptions now (concurrently) and return the
+    /// merged, deduped channels. A source that fails falls back to its
+    /// cache, then to the bundled snapshot, so one dead list never halves
+    /// the channel list. Nil only when nothing could be fetched at all.
     @discardableResult
     static func refreshNow() async -> [LiveChannel]? {
-        guard let text = try? await fetchText(defaultURL) else { return nil }
-        let channels = parse(text, baseURL: URL(string: defaultURL))
-        guard !channels.isEmpty else { return nil }
-        saveCache(text)
-        return channels
+        async let first = try? fetchText(defaultURLs[0])
+        async let second = try? fetchText(defaultURLs[1])
+        let texts = [await first, await second]
+        var lists: [[LiveChannel]] = []
+        var fetchedAny = false
+        for (index, text) in texts.enumerated() {
+            if let text {
+                let channels = parse(text, baseURL: URL(string: defaultURLs[index]))
+                if !channels.isEmpty {
+                    saveCache(text, for: index)
+                    lists.append(channels)
+                    fetchedAny = true
+                    continue
+                }
+            }
+            let cache = cachedChannels(for: index)
+            lists.append(cache)
+        }
+        guard fetchedAny else { return nil }
+        if texts.allSatisfy({ $0 != nil }) {
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastRefreshKey)
+        }
+        // Bundled snapshot only as filler when a source failed with no
+        // cache; appending it always would resurrect removed channels.
+        // Dedup keeps the fresh entries first.
+        if lists.contains(where: { $0.isEmpty }) {
+            return merged(lists + [bundled()])
+        }
+        return merged(lists)
     }
 
     /// Refresh only when the cache is older than `refreshInterval`.
@@ -290,7 +355,7 @@ enum LivePlaylist {
     /// refresh); stale cache, then bundled copy, when the fetch fails.
     static func loadChannels(force: Bool = false) async -> [LiveChannel] {
         let cache = cached()
-        if !force, !cache.isEmpty, !isStale { return cache }
+        if !force, !cache.isEmpty, !isStale, cacheComplete { return cache }
         if let online = await refreshNow() { return online }
         return cache.isEmpty ? bundled() : cache
     }
@@ -498,6 +563,25 @@ struct LiveHomeView: View {
                 .padding(.horizontal, 14).frame(height: 42).contentShape(Capsule())
                 .ymControlSurface(Capsule(style: .continuous), floating: true)
                 if section == .tv {
+                // 手动刷新按钮: force-refetch both subscriptions now,
+                // bypassing the 6-hour cache (same as pull-to-refresh).
+                Button { Task { await load(force: true) } } label: {
+                    Group {
+                        if loading {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 15, weight: .semibold))
+                        }
+                    }
+                    .foregroundStyle(STVTheme.accent)
+                    .frame(width: 42, height: 42).contentShape(Circle())
+                    .ymControlSurface(Circle(), floating: true)
+                }
+                .buttonStyle(GlassPress())
+                .disabled(loading)
+                .accessibilityIdentifier("live.refresh")
+                .accessibilityLabel("手动刷新频道清单")
                 Menu {
                     Button { Task { await load(force: true) } } label: { Label("刷新清单", systemImage: "arrow.clockwise") }
                     Button { openURLSettings() } label: { Label("直播设置", systemImage: "gearshape") }
