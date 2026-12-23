@@ -101,7 +101,7 @@ jobs:
               assert 'iPhoneOS' in info['CFBundleSupportedPlatforms']
               dtsdk = info.get('DTSDKName', '')
               sdk_m = re.fullmatch(r'iphoneos(\d+)\.(\d+)(?:\.\d+)?', dtsdk)
-              assert sdk_m and (int(sdk_m.group(1)), int(sdk_m.group(2))) >= (27, 1), (
+              assert sdk_m and (int(sdk_m.group(1)), int(sdk_m.group(2))) >= (26, 0), (
                   f'Expected iOS 26.0+ SDK for native iPhone Duo support, got DTSDKName={dtsdk!r}'
               )
               assert archive.getinfo('Payload/STV.app/STV').file_size > 0
