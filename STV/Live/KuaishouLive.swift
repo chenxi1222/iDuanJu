@@ -154,7 +154,7 @@ enum KuaishouLive {
         for author in liveArray(liveDict(json["data"])["list"]) {
             let id = liveStr(author["id"])
             guard !id.isEmpty else { continue }
-            let living = (author["living"] as? Bool) ?? liveInt(author["living"]) == 1
+            let living = (author["living"] as? Bool) ?? (liveInt(author["living"]) == 1)
             let banned = (liveDict(author["bannedStatus"])["banned"] as? Bool) ?? false
             guard living, !banned else { continue }
             let name = liveStr(author["name"])
@@ -180,7 +180,7 @@ enum KuaishouLive {
         guard !authorId.isEmpty else { throw LivePlatformError("快手房间号无效") }
         let room = try await loadRoom(authorId: authorId)
         let liveStream = liveDict(room["liveStream"])
-        let living = (room["isLiving"] as? Bool) ?? liveInt(room["isLiving"]) == 1
+        let living = (room["isLiving"] as? Bool) ?? (liveInt(room["isLiving"]) == 1)
         guard living else { throw LivePlatformError("快手房间未开播") }
         guard let best = bestRepresentation(liveStream["playUrls"]),
               let url = URL(string: best.url) else {

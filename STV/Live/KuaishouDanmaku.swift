@@ -99,7 +99,7 @@ private final class KuaishouDanmakuClient {
                         self.reportStatus("快手弹幕已连接")
                     }
                     for message in batch.messages where self.markSeen(message.id) {
-                        self.callbackQueue.async { [onMessage] in onMessage(message.value) }
+                        self.callbackQueue.async { [onMessage = self.onMessage] in onMessage(message.value) }
                     }
                     self.scheduleNext(generation: gen, delay: batch.pullDelay)
                 }

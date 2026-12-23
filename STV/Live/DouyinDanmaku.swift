@@ -352,7 +352,7 @@ private final class DouyinDanmakuClient: NSObject, URLSessionWebSocketDelegate {
             let value = LiveDanmakuMessage(
                 text: text, colorHex: "#FFFFFF",
                 user: nick.isEmpty ? "抖音用户" : nick)
-            callbackQueue.async { [onMessage] in onMessage(value) }
+            callbackQueue.async { [onMessage = self.onMessage] in onMessage(value) }
         }
     }
 
