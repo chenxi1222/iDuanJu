@@ -6,8 +6,9 @@ import Foundation
 /// `huya_site.dart`。以下接口于 2026-12-22 实测匿名可用（无需登录、
 /// 无需 Cookie），全部实时请求，不缓存分类与房间数据。
 ///
-/// 播放严格对齐 June6699/dart_simple_live 现行做法（汇流直播同为
-/// libmpv 直连 FLV，闭源无源码可对照）：FLV + wup TARS
+/// 播放参考 June6699/dart_simple_live（汇流直播同为 libmpv 直连
+/// FLV，闭源无源码可对照）：多线路候选轮换，HLS TX 优先，
+/// FLV 线 wup TARS
 /// `getCdnTokenInfoEx` 换 sFlvToken（固定 pc_exe 身份）后按上游
 /// buildAntiCode 原样重签名，播放请求头只带 HYSDK UA。
 /// 2026-12-24 真机 MPV loading failed (-13)：此前混入 PureLive 的
@@ -207,44 +208,41 @@ enum HuyaLive {
             }
         }
 
-        // 线路顺序：TX 优先，其次 HS / AL（2026-12-23 实测 AL 线路
-        // https 返回 403、HS 时通时不通，TX 稳定）。
+        // 多线路候选（2026-12-24 真机 FLV TX 仍 MPV -13，机房与
+        // ffprobe 实测各线 FLV/HLS 均 200，属真机网络/节点差异）：
+        // 上游 SimpleLive/PureLive 返回全部线路由播放器逐条试，
+        // 这里等价实现为候选轮换——每次解析（自动失败重解析 /
+        // 手动点重试）取下一条：HLS TX（本地代理直连+AVPlayer，
+        // 探测播放列表与首分片）→ FLV TX/HS/AL（上游原样 http
+        // 基址，不再改 https）→ 其余探测通过的 HLS 线。
         let ordered = lines.sorted { cdnRank(liveStr($0["sCdnType"])) < cdnRank(liveStr($1["sCdnType"])) }
-
-        // FLV 优先（上游现行做法）：wup 换 token 后重签名，HYSDK 头播放。
-        // presenterUid 取页面 lChannelId（缺失用 lSubChannelId）。
         let presenterUid = channelId(html, key: "lChannelId") ?? channelId(html, key: "lSubChannelId") ?? 0
+
+        var candidates: [LivePlayStream] = []
+        var extraHLS: [LivePlayStream] = []
+        for line in ordered {
+            let cdn = liveStr(line["sCdnType"]).uppercased()
+            guard let playURL = hlsURL(line: line, bitRate: bitRate),
+                  await probePlaylistAndSegment(playURL) else { continue }
+            let stream = LivePlayStream(url: playURL, headers: mobileHeaders,
+                                        qualityName: "\(qualityName) · \(cdn) HLS")
+            if cdn == "TX" { candidates.append(stream) } else { extraHLS.append(stream) }
+        }
         if presenterUid > 0 {
-            // 不探测 FLV 首字节：PureLive 只做 single-open，签名 URL
-            // 先被探测打开再交给播放器二次打开会被 CDN 拒绝（真机
-            // 进去就错误）。直接把第一条（TX 优先）新鲜签名的 FLV
-            // 交给播放器，失败重试会重新解析签名。
             for line in ordered where !liveStr(line["sFlvUrl"]).isEmpty {
                 if let flv = await flvURL(line: line, presenterUid: presenterUid, bitRate: bitRate) {
-                    // 上游播放头只带 user-agent，多带 Origin/Referer
-                    // 国内 CDN 节点可能判签名与指纹不一致而拒绝。
-                    return LivePlayStream(
+                    let cdn = liveStr(line["sCdnType"]).uppercased()
+                    candidates.append(LivePlayStream(
                         url: flv,
                         headers: ["User-Agent": hysdkUA],
-                        qualityName: qualityName)
+                        qualityName: "\(qualityName) · \(cdn) FLV"))
                 }
             }
         }
-
-        // 回退 HLS：逐线探测播放列表，选第一条真正返回 #EXTM3U 的，
-        // 避免把 403 线路交给播放器（真机报片源拒绝访问 -1102/-12660）。
-        var firstCandidate: URL?
-        for line in ordered where liveStr(line["sCdnType"]).uppercased() != "AL" {
-            guard let playURL = hlsURL(line: line, bitRate: bitRate) else { continue }
-            if firstCandidate == nil { firstCandidate = playURL }
-            if await probePlaylist(playURL) {
-                return LivePlayStream(url: playURL, headers: mobileHeaders,
-                                      qualityName: qualityName)
-            }
-        }
-        if let firstCandidate {
-            return LivePlayStream(url: firstCandidate, headers: mobileHeaders,
-                                  qualityName: qualityName)
+        candidates += extraHLS
+        if !candidates.isEmpty {
+            let index = nextCandidateIndex(roomId: roomId, count: candidates.count)
+            return candidates[index]
         }
 
         // 兜底：vStreamInfo 为空（或线路都拼不出可用地址）时，
@@ -254,6 +252,19 @@ enum HuyaLive {
                                   qualityName: "原画")
         }
         throw LivePlatformError("未获取到播放地址")
+    }
+
+    /// 同一房间连续解析时轮换候选线路（自动切线/手动重试）；
+    /// 间隔超过 10 分钟视为重新进入，从第一条（HLS TX）开始。
+    private static var candidateAttempts: [String: (count: Int, at: Date)] = [:]
+    private static func nextCandidateIndex(roomId: String, count: Int) -> Int {
+        let now = Date()
+        var attempt = 0
+        if let prev = candidateAttempts[roomId], now.timeIntervalSince(prev.at) < 600 {
+            attempt = prev.count
+        }
+        candidateAttempts[roomId] = (count: attempt + 1, at: now)
+        return count > 0 ? attempt % count : 0
     }
 
     private static func channelId(_ html: String, key: String) -> Int64? {
@@ -269,11 +280,10 @@ enum HuyaLive {
         let streamName = liveStr(line["sStreamName"])
         var base = liveStr(line["sFlvUrl"]).trimmingCharacters(in: .whitespacesAndNewlines)
         if streamName.isEmpty || base.isEmpty { return nil }
-        // PureLive secureHuyaCdnBase：FLV 基址 http 统一换 https。
-        if base.hasPrefix("http://") {
-            base = "https://" + String(base.dropFirst("http://".count))
-        } else if base.hasPrefix("//") {
-            base = "https:" + base
+        // 上游基址原样使用（http://tx.flv.huya.com/src），不改 https：
+        // 改 https 是本地变体，真机节点对 https FLV 拒绝时无从区分。
+        if base.hasPrefix("//") {
+            base = "http:" + base
         }
         while base.hasSuffix("/") { base = String(base.dropLast()) }
         guard let token = await cdnToken(streamName: streamName),
@@ -381,13 +391,26 @@ enum HuyaLive {
         }
     }
 
-    /// 探测播放列表是否真的可达（带防盗链头请求，200 且为 m3u8）。
-    private static func probePlaylist(_ url: URL) async -> Bool {
+    /// 探测播放列表与首分片都可达（HS 线实测列表 200 但分片 404，
+    /// AL 线列表 403，只探列表会把坏线交给播放器）。
+    private static func probePlaylistAndSegment(_ url: URL) async -> Bool {
         guard let (data, http) = try? await LiveHTTP.data(
             url: url.absoluteString, headers: mobileHeaders),
               let http, http.statusCode == 200,
-              let text = String(data: data, encoding: .utf8) else { return false }
-        return text.contains("#EXTM3U")
+              let text = String(data: data, encoding: .utf8),
+              text.contains("#EXTM3U") else { return false }
+        guard let segment = text.split(separator: "\n")
+            .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+            .first(where: { !$0.isEmpty && !$0.hasPrefix("#") }),
+              let segmentURL = URL(string: segment, relativeTo: url)?.absoluteURL
+        else { return false }
+        var headers = mobileHeaders
+        headers["Range"] = "bytes=0-65535"
+        guard let (segData, segHTTP) = try? await LiveHTTP.data(
+            url: segmentURL.absoluteString, headers: headers),
+              let segHTTP, segHTTP.statusCode == 200 || segHTTP.statusCode == 206,
+              segData.first == 0x47 else { return false }
+        return true
     }
 
     /// 拼 HLS 地址：{sHlsUrl 换 https}/{sStreamName}.m3u8?{sHlsAntiCode}，

@@ -816,6 +816,15 @@ extension PlaybackCoordinator {
             return
         }
         if !stalled && !decoderFailed, refreshAddress(i) { return }
+        // 平台直播（虎牙等多线路）：失败后重新解析取下一条候选线路
+        // （HLS/FLV 各 CDN 轮换），手动点重试同样轮换到下一条。
+        if isLive, sourceResolver != nil, a.failures <= 5 {
+            prepared[i] = nil
+            attempts[i]?.engines = []
+            notice = "播放失败，已切换线路重试"
+            activate(i)
+            return
+        }
         // a dynamic source that is silent or gone is so without the proxy as well
         let hopeless = series.source.isDynamic && (stalled || sourceDead && hasAlternative(i, src: src))
         if !decoderFailed, !hopeless, Self.canBypassProxy(src, stream: chosen[i]), !bypassProxy.contains(i) {
