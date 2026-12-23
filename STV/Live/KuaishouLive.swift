@@ -38,8 +38,10 @@ enum KuaishouLive {
 
     // MARK: - 分类
 
-    /// PureLive 的八个一级分类固定写死，二级分类逐个拉取后平铺，
-    /// parentName 记一级名。单个一级拉取失败不影响其余分类。
+    /// PureLive 的八个二级分类固定写死，三级分类逐个拉取，
+    /// parentName/parentId 记二级。单个二级拉取失败不影响其余；
+    /// 同一三级可同时挂在热门与所属二级下，不跨组去重。
+    /// 接口没有二级聚合房间，二级选中时落到其第一个三级。
     static func categories() async throws -> [LiveCategoryItem] {
         let parents: [(id: String, name: String)] = [
             ("1", "热门"), ("2", "网游"), ("3", "单机"), ("4", "手游"),
@@ -54,11 +56,13 @@ enum KuaishouLive {
             ) else { continue }
             for item in liveArray(liveDict(json["data"])["list"]) {
                 let id = liveStr(item["id"])
-                guard !id.isEmpty, seen.insert(id).inserted else { continue }
+                guard !id.isEmpty,
+                      seen.insert("\(parent.id)|\(id)").inserted else { continue }
                 result.append(LiveCategoryItem(
                     id: id,
                     name: liveStr(item["name"]),
-                    parentName: parent.name
+                    parentName: parent.name,
+                    parentId: parent.id
                 ))
             }
         }

@@ -42,7 +42,10 @@ enum DouyuLive {
 
     // MARK: - 分类
 
-    /// 二级分类列表，按一级分类的返回顺序分组输出，跳过 count=0 的空分类。
+    /// 三级分类列表（二级=cate1 如娱乐天地，三级=cate2 如户外），
+    /// 按二级的返回顺序分组输出，跳过 count=0 的空分类。
+    /// id 编码层级：三级 "2_<cate2Id>"、二级 "1_<cate1Id>"，
+    /// mixList 两种都能拉（二级即该组全部房间）。
     static func categories() async throws -> [LiveCategoryItem] {
         let json = try await LiveHTTP.json(
             url: "https://m.douyu.com/api/cate/list",
@@ -63,9 +66,10 @@ enum DouyuLive {
                 guard liveInt(cate2["count"]) != 0 else { continue }
                 guard emittedCate2Ids.insert(cate2Id).inserted else { continue }
                 result.append(LiveCategoryItem(
-                    id: String(cate2Id),
+                    id: "2_\(cate2Id)",
                     name: liveStr(cate2["cate2Name"]),
-                    parentName: cate1Name
+                    parentName: cate1Name,
+                    parentId: "1_\(cate1Id)"
                 ))
             }
         }
@@ -75,9 +79,9 @@ enum DouyuLive {
             guard liveInt(cate2["count"]) != 0 else { continue }
             guard emittedCate2Ids.insert(cate2Id).inserted else { continue }
             result.append(LiveCategoryItem(
-                id: String(cate2Id),
+                id: "2_\(cate2Id)",
                 name: liveStr(cate2["cate2Name"]),
-                parentName: ""
+                parentName: "其他"
             ))
         }
         return result
@@ -85,7 +89,8 @@ enum DouyuLive {
 
     // MARK: - 房间列表
 
-    /// category 为 nil 时取推荐列表，否则取该二级分类下的房间。
+    /// category 为 nil 时取推荐列表，否则按 id 层级取房间
+    /// （"1_<cate1Id>" 二级全部 / "2_<cate2Id>" 三级）。
     static func rooms(category: LiveCategoryItem?, page: Int) async throws
         -> (rooms: [LiveRoomItem], hasMore: Bool)
     {
@@ -93,7 +98,7 @@ enum DouyuLive {
         if let category {
             // 分类房间：pgcnt 是真实总页数；此接口可能没有 error 字段。
             let json = try await LiveHTTP.json(
-                url: "https://www.douyu.com/gapi/rkc/directory/mixList/2_\(LiveHTTP.enc(category.id))/\(page)",
+                url: "https://www.douyu.com/gapi/rkc/directory/mixList/\(LiveHTTP.enc(category.id))/\(page)",
                 headers: baseHeaders()
             )
             try checkError(json, fallback: "斗鱼房间列表加载失败")

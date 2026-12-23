@@ -47,6 +47,40 @@ enum LivePlaylist {
         return platformLiveNames.contains(String(name.dropLast(2)))
     }
 
+    /// Favorite key: decoration-insensitive channel name (keeps "+" so
+    /// CCTV5+ never collides with CCTV5).
+    static func normalizeName(_ raw: String) -> String {
+        raw.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "+" }
+    }
+
+    /// 中间分类 (region) for a playlist group, e.g. yang 清单的
+    /// 中國/咪視 -> 国内, 香港/台灣 -> 港台. Unknown groups land in 其他
+    /// so a future playlist with 国外/海外 groups maps without code changes.
+    static func region(forGroup group: String) -> String {
+        let g = group.lowercased()
+        let hkTw = ["香港", "澳門", "澳门", "台灣", "台湾", "港台", "hongkong", "taiwan", "macau"]
+        if hkTw.contains(where: { g.contains($0) }) { return "港台" }
+        let domestic = ["中國", "中国", "央视", "央視", "卫视", "衛視", "咪視", "咪视",
+                        "地方", "省份", "cctv", "cgtn"]
+        if domestic.contains(where: { g.contains($0) }) { return "国内" }
+        let foreign = ["国外", "國外", "海外", "国际", "國際", "美国", "美國", "英国", "英國",
+                       "日本", "韩国", "韓國", "法国", "法國", "德国", "德國", "印度", "泰国",
+                       "泰國", "越南", "新加坡", "马来", "馬來", "印尼", "菲律宾", "菲律賓",
+                       "俄罗斯", "俄羅斯", "加拿大", "澳大利亚", "澳大利亞", "欧洲", "歐洲",
+                       "美洲", "亚洲", "亞洲", "非洲", "中东", "中東", "拉美",
+                       "foreign", "international", "usa", "japan", "korea"]
+        if foreign.contains(where: { g.contains($0) }) { return "国外" }
+        return "其他"
+    }
+
+    /// Chip/row label for a raw group-title: "•中國「Relay」" -> "中國".
+    static func displayGroup(_ group: String) -> String {
+        var s = group.trimmingCharacters(in: CharacterSet(charactersIn: "•·・-— \t"))
+        if let r = s.range(of: "「") { s = String(s[..<r.lowerBound]) }
+        s = s.trimmingCharacters(in: .whitespaces)
+        return s.isEmpty ? group : s
+    }
+
     static func isPlayable(_ raw: String) -> Bool {
         guard let c = URLComponents(string: raw),
               ["http", "https"].contains(c.scheme?.lowercased() ?? ""),
@@ -209,6 +243,8 @@ enum LivePlaylistError: LocalizedError {
 struct LiveHomeView: View {
     @State private var channels: [LiveChannel] = []
     @State private var selectedGroup: String?
+    /// 中间分类：国内/港台/国外/其他；nil = 全部。
+    @State private var selectedRegion: String?
     @State private var query = ""
     @State private var loading = false
     @State private var error: String?
@@ -260,14 +296,24 @@ struct LiveHomeView: View {
                        : "搜索\(section.title)直播间（回车搜索）"
     }
 
+    /// 中间分类 present in the playlist, fixed order 国内/港台/国外/其他.
+    private var regions: [String] {
+        let present = Set(channels.map { LivePlaylist.region(forGroup: $0.group) })
+        return ["国内", "港台", "国外", "其他"].filter { present.contains($0) }
+    }
+
+    /// Groups under the selected 中间分类 (all groups when 全部).
     private var groups: [String] {
         var seen = Set<String>()
-        return channels.compactMap { seen.insert($0.group).inserted ? $0.group : nil }
+        return channels
+            .filter { selectedRegion == nil || LivePlaylist.region(forGroup: $0.group) == selectedRegion }
+            .compactMap { seen.insert($0.group).inserted ? $0.group : nil }
     }
 
     private var visible: [LiveChannel] {
         channels.filter { ch in
             (!showFavoritesOnly || favorites.contains(LivePlaylist.normalizeName(ch.name)))
+                && (selectedRegion == nil || LivePlaylist.region(forGroup: ch.group) == selectedRegion)
                 && (selectedGroup == nil || ch.group == selectedGroup)
                 && (query.isEmpty || ch.name.localizedCaseInsensitiveContains(query))
         }
@@ -395,24 +441,43 @@ struct LiveHomeView: View {
             }
             .frame(height: 34)
             .compatScrollBounceBasedOnSize(axes: .horizontal)
-            if section == .tv && !groups.isEmpty {
+            if section == .tv && !channels.isEmpty {
+                // 中间分类行：全部/收藏 + 国内/港台/国外/其他
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 8) {
-                        GlassChip(title: "全部", selected: selectedGroup == nil && !showFavoritesOnly) {
-                            selectedGroup = nil; showFavoritesOnly = false
+                        GlassChip(title: "全部", selected: selectedRegion == nil && !showFavoritesOnly) {
+                            selectedRegion = nil; selectedGroup = nil; showFavoritesOnly = false
                         }
                         GlassChip(title: "收藏", selected: showFavoritesOnly, systemImage: "star.fill") {
                             showFavoritesOnly.toggle()
                         }
-                        ForEach(groups, id: \.self) { g in
-                            GlassChip(title: g, selected: selectedGroup == g && !showFavoritesOnly) {
-                                selectedGroup = g; showFavoritesOnly = false
+                        ForEach(regions, id: \.self) { r in
+                            GlassChip(title: r, selected: selectedRegion == r && !showFavoritesOnly) {
+                                selectedRegion = r; selectedGroup = nil; showFavoritesOnly = false
                             }
                         }
                     }.padding(.horizontal, 16)
                 }
                 .frame(height: 34)
                 .compatScrollBounceBasedOnSize(axes: .horizontal)
+                // 分组行：所选中间分类下的清单分组
+                if groups.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: 8) {
+                            GlassChip(title: "全部", selected: selectedGroup == nil && !showFavoritesOnly) {
+                                selectedGroup = nil; showFavoritesOnly = false
+                            }
+                            ForEach(groups, id: \.self) { g in
+                                GlassChip(title: LivePlaylist.displayGroup(g),
+                                          selected: selectedGroup == g && !showFavoritesOnly) {
+                                    selectedGroup = g; showFavoritesOnly = false
+                                }
+                            }
+                        }.padding(.horizontal, 16)
+                    }
+                    .frame(height: 34)
+                    .compatScrollBounceBasedOnSize(axes: .horizontal)
+                }
             }
         }
     }
@@ -438,7 +503,7 @@ struct LiveHomeView: View {
                             .fill(status == 1 ? Color.green : status == 2 ? Color.orange : Color.red)
                             .frame(width: 7, height: 7)
                     }
-                    Text(ch.group)
+                    Text(LivePlaylist.displayGroup(ch.group))
                         .dsFont(12, relativeTo: .caption)
                         .foregroundStyle(STVTheme.secondary).lineLimit(1)
                 }
@@ -491,7 +556,7 @@ struct LiveHomeView: View {
                     Button("保存并拉取") {
                         epgURL = draftEPGURL.trimmingCharacters(in: .whitespacesAndNewlines)
                         showURLSettings = false
-                        selectedGroup = nil
+                        selectedRegion = nil; selectedGroup = nil
                         Task { await load() }
                     }
                 }
@@ -521,6 +586,10 @@ struct LiveHomeView: View {
         } else {
             channels = fetched
             error = nil
+            if let r = selectedRegion,
+               !fetched.contains(where: { LivePlaylist.region(forGroup: $0.group) == r }) {
+                selectedRegion = nil; selectedGroup = nil
+            }
             if let g = selectedGroup, !fetched.contains(where: { $0.group == g }) { selectedGroup = nil }
             startProbe(fetched)
         }

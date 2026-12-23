@@ -48,13 +48,16 @@ enum HuyaLive {
 
     // MARK: - 分类
 
-    /// 二级分类：id = String(gid)，parentName = 一级分类名。
-    /// 一级分类硬编码（与上游一致），4 个一级顺序请求后合并。
+    /// 三级分类：id = String(gid)，parentName = 二级分类名
+    /// （网游/单机/娱乐/手游），parentId = bussType。
+    /// 二级硬编码（与上游一致），4 个二级顺序请求后合并；
+    /// 接口没有二级聚合房间，二级选中时落到其第一个三级。
     static func categories() async throws -> [LiveCategoryItem] {
         let parents: [(id: Int, name: String)] = [
             (1, "网游"), (2, "单机"), (8, "娱乐"), (3, "手游"),
         ]
         var result: [LiveCategoryItem] = []
+        var seen = Set<String>()
         for parent in parents {
             let url = "https://live.cdn.huya.com/liveconfig/game/bussLive?bussType=\(parent.id)"
             let resp = try await LiveHTTP.json(url: url, headers: mobileHeaders)
@@ -64,7 +67,10 @@ enum HuyaLive {
                 let gid = gidString(item["gid"])
                 let name = liveStr(item["gameFullName"])
                 if gid.isEmpty || name.isEmpty { continue }
-                result.append(LiveCategoryItem(id: gid, name: name, parentName: parent.name))
+                guard seen.insert("\(parent.id)|\(gid)").inserted else { continue }
+                result.append(LiveCategoryItem(
+                    id: gid, name: name, parentName: parent.name,
+                    parentId: String(parent.id)))
             }
         }
         return result

@@ -10,6 +10,8 @@ struct LivePlatformView: View {
     let searchNonce: Int
 
     @State private var categories: [LiveCategoryItem] = []
+    /// 二级分类名（如娱乐）；三级分类行只展示它下面的项（如户外）。
+    @State private var selectedParent: String?
     @State private var selectedCategory: LiveCategoryItem?
     @State private var rooms: [LiveRoomItem] = []
     @State private var page = 1
@@ -27,6 +29,7 @@ struct LivePlatformView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 categoryChips
+                if selectedParent != nil { subCategoryChips }
                 if loading && rooms.isEmpty {
                     DSLoading(label: "正在拉取\(platform.title)直播间…").padding(.top, 50)
                 } else if let error, rooms.isEmpty {
@@ -81,16 +84,65 @@ struct LivePlatformView: View {
         .accessibilityIdentifier("live.platform.\(platform.rawValue)")
     }
 
+    /// 二级分类行：一级是平台 tab 本身（如斗鱼），这里选二级（如娱乐），
+    /// 下面一行再选三级（如户外）。四平台统一这套三级展示。
+    private var parentNames: [String] {
+        var seen = Set<String>()
+        return categories.compactMap { cat in
+            seen.insert(cat.parentName).inserted ? cat.parentName : nil
+        }
+    }
+
+    private var childCategories: [LiveCategoryItem] {
+        guard let selectedParent else { return [] }
+        return categories.filter { $0.parentName == selectedParent }
+    }
+
+    /// 斗鱼/抖音接口能直接拉二级全部房间；虎牙/快手没有二级聚合，
+    /// 选二级时自动落到它的第一个三级，不展示「全部」。
+    private var parentAllCategory: LiveCategoryItem? {
+        guard platform == .douyu || platform == .douyin,
+              let first = childCategories.first, !first.parentId.isEmpty
+        else { return nil }
+        return LiveCategoryItem(id: first.parentId, name: "全部",
+                                parentName: first.parentName,
+                                parentId: first.parentId)
+    }
+
     private var categoryChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 8) {
-                GlassChip(title: "推荐", selected: selectedCategory == nil && activeSearch.isEmpty) {
+                GlassChip(title: "推荐", selected: selectedParent == nil && activeSearch.isEmpty) {
+                    selectedParent = nil
                     selectedCategory = nil
                     activeSearch = ""
                     Task { await reload() }
                 }
-                ForEach(categories) { cat in
-                    GlassChip(title: cat.name, selected: selectedCategory?.id == cat.id && activeSearch.isEmpty) {
+                ForEach(parentNames, id: \.self) { parent in
+                    GlassChip(title: parent, selected: selectedParent == parent && activeSearch.isEmpty) {
+                        selectParent(parent)
+                    }
+                }
+            }.padding(.horizontal, 16)
+        }
+        .frame(height: 34)
+        .compatScrollBounceBasedOnSize(axes: .horizontal)
+    }
+
+    private var subCategoryChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 8) {
+                if let all = parentAllCategory {
+                    GlassChip(title: all.name,
+                              selected: selectedCategory?.uid == all.uid && activeSearch.isEmpty) {
+                        selectedCategory = all
+                        activeSearch = ""
+                        Task { await reload() }
+                    }
+                }
+                ForEach(childCategories, id: \.uid) { cat in
+                    GlassChip(title: cat.name,
+                              selected: selectedCategory?.uid == cat.uid && activeSearch.isEmpty) {
                         selectedCategory = cat
                         activeSearch = ""
                         Task { await reload() }
@@ -100,6 +152,15 @@ struct LivePlatformView: View {
         }
         .frame(height: 34)
         .compatScrollBounceBasedOnSize(axes: .horizontal)
+    }
+
+    private func selectParent(_ parent: String) {
+        selectedParent = parent
+        activeSearch = ""
+        // 先落「全部」（斗鱼/抖音）或第一个三级（虎牙/快手），
+        // 房间列表随二级切换，不停留在上一个二级的结果上。
+        selectedCategory = parentAllCategory ?? childCategories.first
+        Task { await reload() }
     }
 
     private func roomCard(_ room: LiveRoomItem) -> some View {
@@ -231,7 +292,7 @@ struct LivePlatformView: View {
     private func runSearch() async {
         let kw = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         activeSearch = kw
-        if kw.isEmpty { selectedCategory = nil }
+        if kw.isEmpty { selectedParent = nil; selectedCategory = nil }
         await reload()
     }
 }

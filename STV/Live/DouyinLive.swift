@@ -84,8 +84,9 @@ enum DouyinLive {
 
     // MARK: - 分类
 
-    /// 首页 HTML 内嵌 categoryData：一级分区 + 子分区平铺，
-    /// id 编码为 `partitionId,partitionType`。
+    /// 首页 HTML 内嵌 categoryData：二级分区 + 三级子分区，
+    /// id 编码为 `partitionId,partitionType`；只输出三级项，
+    /// parentId 记二级分区（二级「全部」可直接拉房间）。
     static func categories() async throws -> [LiveCategoryItem] {
         let html = try await LiveHTTP.text(
             url: "https://live.douyin.com/?from_nav=1",
@@ -98,14 +99,14 @@ enum DouyinLive {
             let parentId = "\(liveStr(partition["id_str"])),\(liveStr(partition["type"]))"
             let parentName = liveStr(partition["title"])
             guard !liveStr(partition["id_str"]).isEmpty else { continue }
-            result.append(LiveCategoryItem(id: parentId, name: parentName, parentName: ""))
             for sub in liveArray(item["sub_partition"]) {
                 let sp = liveDict(sub["partition"])
                 guard !liveStr(sp["id_str"]).isEmpty else { continue }
                 result.append(LiveCategoryItem(
                     id: "\(liveStr(sp["id_str"])),\(liveStr(sp["type"]))",
                     name: liveStr(sp["title"]),
-                    parentName: parentName
+                    parentName: parentName,
+                    parentId: parentId
                 ))
             }
         }

@@ -36,11 +36,19 @@ struct LiveRoomItem: Identifiable, Hashable {
     var id: String { "\(platform.rawValue)|\(roomId)" }
 }
 
+/// 三级分类中的三级项：一级是平台（斗鱼/虎牙/快手/抖音 tab），
+/// 二级是 parentName（如娱乐），三级是本项（如户外）。
+/// parentId 是二级分类的平台 id，斗鱼/抖音可用它拉二级「全部」房间；
+/// 虎牙/快手接口没有二级聚合，只用于归组。
 struct LiveCategoryItem: Identifiable, Hashable {
-    /// Opaque per-platform id (douyu cate2Id, huya gid).
+    /// Opaque per-platform id (douyu "2_<cate2Id>", huya gid).
     let id: String
     let name: String
     let parentName: String
+    var parentId: String = ""
+    /// 同一三级分类可挂在多个二级下（快手热门/网游重叠），
+    /// 唯一键带上二级名，避免芯片选中态串组。
+    var uid: String { "\(parentName)|\(id)" }
 }
 
 struct LivePlayStream {
