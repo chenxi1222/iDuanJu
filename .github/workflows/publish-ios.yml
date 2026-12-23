@@ -23,7 +23,7 @@ jobs:
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
-      - name: Verify Xcode & iOS 27.1+ SDK
+      - name: Verify Xcode & iOS 26.0+ SDK
         run: |
           xcodebuild -version
           SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
