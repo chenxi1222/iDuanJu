@@ -24,7 +24,27 @@ enum HuyaLive {
     /// 播放/wup 请求的 HYSDK 客户端指纹（与上游 PlatformIdentity 一致，
     /// 换移动 UA 实测 FLV 播几秒被踢）。
     private static let hysdkUA =
-        "HYSDK(Windows, 30000002)_APP(pc_exe&7060000&official)_SDK(trans&2.32.3.5646)"
+        "HYSDK(Windows,30000002)_APP(pc_exe&7100004&official)_SDK(trans&2.40.0.6448)"
+
+    /// wup 请求的随机 SDK 身份（借鉴 PureLive requestHuyaUA：固定
+    /// pc_exe&7060000 更易被风控识别，随机平台/子版本/API Level）。
+    private static var requestHuyaUA: String {
+        let platforms: [(name: String, version: String, api: Bool)] = [
+            ("adr", "13.1.0", true), ("ios", "13.1.0", false),
+            ("huya_nftv", "2.6.10", true), ("pc_exe", "7000000", false),
+        ]
+        let platform = platforms.randomElement()!
+        var version = platform.version
+        if platform.name == "adr" || platform.name == "huya_nftv" {
+            version += ".\(Int.random(in: 3000..<5000))"
+        }
+        var ua = "\(platform.name)&\(version)&official"
+        if platform.api { ua += "&\(Int.random(in: 28..<37))" }
+        return ua
+    }
+
+    /// 签名毫秒单调递增（PureLive：seqid 相同会被 CDN 判重复连接关闭）。
+    private static var lastSignatureMillis: Int64 = 0
 
     // MARK: - 分类
 
@@ -179,18 +199,20 @@ enum HuyaLive {
         let streamInfo = liveDict(liveDict(roomInfo["tLiveInfo"])["tLiveStreamInfo"])
         let lines = liveArray(liveDict(streamInfo["vStreamInfo"])["value"])
 
-        // 清晰度档位：iBitRate == 0 表示原画（最高档），空列表兜底原画。
+        // 清晰度档位：iBitRate == 0 是原画（实测蓝光50M，码率过大
+        // 真机长时间不出首帧被看门狗判失败）。封顶 8000，取不超
+        // 封顶的最高档；只有原画一档时才用原画。
         var qualityName = "原画"
         var bitRate: Int64 = 0
         var bestKey: Int64 = -1
         for item in liveArray(liveDict(streamInfo["vBitRateInfo"])["value"]) {
             let rate = liveInt(item["iBitRate"])
             let key = rate == 0 ? Int64.max : rate
-            if key > bestKey {
+            if rate != 0, rate <= 8000, key > bestKey {
                 bestKey = key
                 bitRate = rate
                 let name = liveStr(item["sDisplayName"])
-                qualityName = name.isEmpty ? (rate == 0 ? "原画" : "\(rate)") : name
+                qualityName = name.isEmpty ? "\(rate)" : name
             }
         }
 
@@ -201,11 +223,21 @@ enum HuyaLive {
         // FLV 优先（上游现行做法）：wup 换 token 后重签名，HYSDK 头播放。
         // presenterUid 取页面 lChannelId（缺失用 lSubChannelId）。
         let presenterUid = channelId(html, key: "lChannelId") ?? channelId(html, key: "lSubChannelId") ?? 0
-        if presenterUid > 0,
-           let line = ordered.first(where: { !liveStr($0["sFlvUrl"]).isEmpty }),
-           let flv = await flvURL(line: line, presenterUid: presenterUid, bitRate: bitRate) {
-            return LivePlayStream(url: flv, headers: ["User-Agent": hysdkUA],
-                                  qualityName: qualityName)
+        if presenterUid > 0 {
+            // 不探测 FLV 首字节：PureLive 只做 single-open，签名 URL
+            // 先被探测打开再交给播放器二次打开会被 CDN 拒绝（真机
+            // 进去就错误）。直接把第一条（TX 优先）新鲜签名的 FLV
+            // 交给播放器，失败重试会重新解析签名。
+            for line in ordered where !liveStr(line["sFlvUrl"]).isEmpty {
+                if let flv = await flvURL(line: line, presenterUid: presenterUid, bitRate: bitRate) {
+                    return LivePlayStream(
+                        url: flv,
+                        headers: ["User-Agent": hysdkUA,
+                                  "Origin": "https://www.huya.com",
+                                  "Referer": "https://www.huya.com/\(roomId)"],
+                        qualityName: qualityName)
+                }
+            }
         }
 
         // 回退 HLS：逐线探测播放列表，选第一条真正返回 #EXTM3U 的，
@@ -246,6 +278,12 @@ enum HuyaLive {
         let streamName = liveStr(line["sStreamName"])
         var base = liveStr(line["sFlvUrl"]).trimmingCharacters(in: .whitespacesAndNewlines)
         if streamName.isEmpty || base.isEmpty { return nil }
+        // PureLive secureHuyaCdnBase：FLV 基址 http 统一换 https。
+        if base.hasPrefix("http://") {
+            base = "https://" + String(base.dropFirst("http://".count))
+        } else if base.hasPrefix("//") {
+            base = "https:" + base
+        }
         while base.hasSuffix("/") { base = String(base.dropLast()) }
         guard let token = await cdnToken(streamName: streamName),
               let antiCode = buildAntiCode(stream: streamName, presenterUid: presenterUid, token: token)
@@ -262,26 +300,43 @@ enum HuyaLive {
             let kv = pair.split(separator: "=", maxSplits: 1)
             if kv.count == 2 { params[String(kv[0])] = String(kv[1]) }
         }
-        guard let fmEncoded = params["fm"], let wsTime = params["wsTime"], let fs = params["fs"],
+        guard let fmEncoded = params["fm"], let wsTimeRaw = params["wsTime"],
               let fmData = Data(base64Encoded: fmEncoded.removingPercentEncoding ?? fmEncoded),
               let fm = String(data: fmData, encoding: .utf8),
-              let secretPrefix = fm.split(separator: "_").first else { return nil }
+              fm.contains("$0"), fm.contains("$1"), fm.contains("$2"), fm.contains("$3")
+        else { return nil }
+        let wsTime = wsTimeRaw.lowercased()
         let ctype = params["ctype"] ?? "huya_pc_exe"
-        let platformId = Int64(params["t"] ?? "0") ?? 0
+        let platformId = Int64(params["t"] ?? "100") ?? 100
         let isWap = platformId == 103
-        let seqId = presenterUid + Int64(Date().timeIntervalSince1970 * 1000)
+        let nowMillis = Int64(Date().timeIntervalSince1970 * 1000)
+        let millis = max(nowMillis, lastSignatureMillis + 1)
+        lastSignatureMillis = millis
+        let seqId = presenterUid + millis
         let secretHash = liveMD5Hex("\(seqId)|\(ctype)|\(platformId)")
         let low = UInt64(bitPattern: presenterUid) & 0xFFFF_FFFF
         let rotated = ((low << 8) | (low >> 24)) & 0xFFFF_FFFF
         let convertUid = Int64(bitPattern: (UInt64(bitPattern: presenterUid) & ~UInt64(0xFFFF_FFFF)) | rotated)
         let calcUid = isWap ? presenterUid : convertUid
-        let wsSecret = liveMD5Hex("\(secretPrefix)_\(calcUid)_\(stream)_\(secretHash)_\(wsTime)")
-        var parts = [
-            "wsSecret=\(wsSecret)", "wsTime=\(wsTime)", "seqid=\(seqId)",
-            "ctype=\(ctype)", "ver=1", "fs=\(fs)",
-            "fm=\(LiveHTTP.enc(fmEncoded.removingPercentEncoding ?? fmEncoded))",
-            "t=\(platformId)",
-        ]
+        // PureLive：fm 是完整签名模板，$0-$3 原位替换；fm 本身是
+        // 签名材料不进播放 URL（官方播放器同样省略）。
+        let secretStr = fm
+            .replacingOccurrences(of: "$0", with: "\(calcUid)")
+            .replacingOccurrences(of: "$1", with: stream)
+            .replacingOccurrences(of: "$2", with: secretHash)
+            .replacingOccurrences(of: "$3", with: wsTime)
+        let wsSecret = liveMD5Hex(secretStr)
+        var out = params
+        for key in ["wsSecret", "seqid", "u", "uid", "uuid", "fm"] { out[key] = nil }
+        out["wsSecret"] = wsSecret
+        out["wsTime"] = wsTime
+        out["seqid"] = "\(seqId)"
+        out["ctype"] = ctype
+        out["ver"] = "1"
+        out["fs"] = params["fs"] ?? "bgct"
+        out["t"] = "\(platformId)"
+        var parts = out.sorted { $0.key < $1.key }
+            .map { "\($0.key)=\(LiveHTTP.enc($0.value.removingPercentEncoding ?? $0.value))" }
         if isWap {
             let ct = (Double(Int64(wsTime, radix: 16) ?? 0) + Double.random(in: 0..<1)) * 1000
             let uuid = Int64(((ct.truncatingRemainder(dividingBy: 1e10) + Double.random(in: 0..<1)) * 1e3)
@@ -298,7 +353,7 @@ enum HuyaLive {
     private static func cdnToken(streamName: String) async -> String? {
         var uid = Data()
         uid += Tars.int(0, tag: 0) + Tars.string("", tag: 1) + Tars.string("", tag: 2)
-        uid += Tars.string("pc_exe&7060000&official", tag: 3)
+        uid += Tars.string(requestHuyaUA, tag: 3)
         uid += Tars.string("", tag: 4) + Tars.int(0, tag: 5)
         uid += Tars.string("", tag: 6) + Tars.string("", tag: 7)
         var req = Data()
@@ -316,9 +371,9 @@ enum HuyaLive {
         payload.append(Data(bytes: &size, count: 4))
         payload += packet
         guard let (data, http) = try? await LiveHTTP.data(
-            url: "http://wup.huya.com", method: "POST",
+            url: "https://wup.huya.com", method: "POST",
             headers: ["Content-Type": "application/x-wup", "User-Agent": hysdkUA,
-                      "Origin": "https://m.huya.com/", "Referer": "https://m.huya.com/"],
+                      "Origin": "https://www.huya.com", "Referer": "https://www.huya.com/"],
             body: payload),
               let http, http.statusCode == 200, data.count > 4 else { return nil }
         // RequestPacket.sBuffer(tag7) -> map tag0 -> "tRsp" -> struct tag0 sFlvToken

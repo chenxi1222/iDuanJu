@@ -9,12 +9,14 @@ import CryptoKit
 /// (signed play URLs expire in minutes, so they are resolved on tap).
 
 enum LivePlatformKind: String, CaseIterable, Identifiable {
-    case douyu, huya
+    case douyu, huya, kuaishou, douyin
     var id: String { rawValue }
     var title: String {
         switch self {
         case .douyu: return "斗鱼"
         case .huya: return "虎牙"
+        case .kuaishou: return "快手"
+        case .douyin: return "抖音"
         }
     }
 }

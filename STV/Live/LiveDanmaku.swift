@@ -40,6 +40,8 @@ enum LiveDanmaku {
         switch platform {
         case .douyu: return DouyuDanmaku.start(roomId: roomId, onMessage: onMessage, onStatus: onStatus)
         case .huya: return HuyaDanmaku.start(roomId: roomId, onMessage: onMessage, onStatus: onStatus)
+        case .kuaishou: return KuaishouDanmaku.start(roomId: roomId, onMessage: onMessage, onStatus: onStatus)
+        case .douyin: return DouyinDanmaku.start(roomId: roomId, onMessage: onMessage, onStatus: onStatus)
         }
     }
 }

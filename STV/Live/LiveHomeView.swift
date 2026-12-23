@@ -1,17 +1,7 @@
 import SwiftUI
 
-/// One playable line of a channel, tagged with the source it came from
-/// (borrowed from June6699/dart_simple_live's AggregatedChannel/IptvLine:
-/// same-name channels across sources merge into one channel, many lines).
-struct LiveLine: Hashable {
-    let source: String
-    let url: String
-    let headers: [String: String]
-}
-
 /// One playable channel parsed from an extended-M3U playlist.
-/// `url`/`headers` are the primary (aptv) line; `lines` holds every line
-/// aggregated for this channel, primary first.
+/// `url`/`headers` are the channel's only line (yang-1989 playlist).
 struct LiveChannel: Identifiable, Hashable {
     let index: Int
     let name: String
@@ -20,7 +10,6 @@ struct LiveChannel: Identifiable, Hashable {
     let tvgName: String
     let url: String
     let headers: [String: String]
-    var lines: [LiveLine] = []
     var id: String { "\(index)|\(url)" }
 }
 
@@ -31,87 +20,7 @@ struct LiveChannel: Identifiable, Hashable {
 /// actually open and silently drops the rest: non-https, non-443 ports,
 /// credentials in the URL, and signed/expiring query parameters.
 enum LivePlaylist {
-    static let defaultURL = "https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u"
-
-    /// Backup-line sources borrowed from June6699/dart_simple_live's preset
-    /// pool. They only contribute extra lines for channels already in the
-    /// aptv list (same normalized name) — they never add channels, so the
-    /// list stays the clean 122 the user picked. Each source lists mirrors
-    /// in order (raw -> ghfast), first success wins.
-    static let backupSources: [(name: String, urls: [String])] = [
-        ("咪咕", [
-            "https://raw.githubusercontent.com/fanmingming/live/main/tv/m3u/itv.m3u",
-            "https://ghfast.top/https://raw.githubusercontent.com/fanmingming/live/main/tv/m3u/itv.m3u",
-        ]),
-        ("suxuang", [
-            "https://raw.githubusercontent.com/suxuang/myIPTV/main/ipv4.m3u",
-            "https://ghfast.top/https://raw.githubusercontent.com/suxuang/myIPTV/main/ipv4.m3u",
-        ]),
-        ("zhi35", [
-            "https://live.zhi35.com/iptv.m3u",
-            "https://raw.githubusercontent.com/zhi35/iptv/master/iptv.m3u",
-        ]),
-    ]
-
-    /// Channel-name key for cross-source aggregation. Keeps "+" (CCTV5+
-    /// must not collapse into CCTV5) and "4k" (CCTV4K != CCTV4), unlike
-    /// the EPG matcher which strips both.
-    static func normalizeName(_ raw: String) -> String {
-        var s = raw.lowercased().replacingOccurrences(of: "+", with: "plus")
-        s = s.filter { $0.isLetter || $0.isNumber }
-        for junk in ["高清", "超清", "标清", "hd", "频道"] {
-            s = s.replacingOccurrences(of: junk, with: "")
-        }
-        return s
-    }
-
-    /// Merge backup lines into the aptv channels by normalized name,
-    /// deduped by URL, capped so one channel doesn't collect dozens.
-    static func mergeBackupLines(into channels: [LiveChannel],
-                                 from backups: [(source: String, channels: [LiveChannel])]) -> [LiveChannel] {
-        var byName: [String: [LiveLine]] = [:]
-        for backup in backups {
-            for ch in backup.channels {
-                byName[normalizeName(ch.name), default: []]
-                    .append(LiveLine(source: backup.source, url: ch.url, headers: ch.headers))
-            }
-        }
-        return channels.map { ch in
-            var merged = ch
-            var lines = [LiveLine(source: "aptv", url: ch.url, headers: ch.headers)]
-            var seen: Set<String> = [ch.url]
-            for line in byName[normalizeName(ch.name)] ?? [] where seen.insert(line.url).inserted {
-                lines.append(line)
-                if lines.count >= 6 { break }
-            }
-            merged.lines = lines
-            return merged
-        }
-    }
-
-    /// Fetch every backup source concurrently (mirrors serial per source);
-    /// a dead source is skipped, never blocks the list.
-    static func fetchBackupLines() async -> [(source: String, channels: [LiveChannel])] {
-        await withTaskGroup(of: (String, [LiveChannel])?.self) { group in
-            for source in backupSources {
-                group.addTask {
-                    for url in source.urls {
-                        if let channels = try? await fetch(url), !channels.isEmpty {
-                            return (source.name, channels)
-                        }
-                    }
-                    return nil
-                }
-            }
-            var out: [(source: String, channels: [LiveChannel])] = []
-            for await result in group {
-                if let result { out.append((source: result.0, channels: result.1)) }
-            }
-            // Stable line order regardless of which source answered first.
-            let order = backupSources.map(\.name)
-            return out.sorted { (order.firstIndex(of: $0.source) ?? 99) < (order.firstIndex(of: $1.source) ?? 99) }
-        }
-    }
+    static let defaultURL = "https://iptv.yang-1989.xyz/playlist.m3u"
 
     private static let signedKeys: Set<String> = [
         "sign", "signature", "sig", "token", "access_token", "auth", "auth_key",
@@ -268,6 +177,21 @@ enum LivePlaylist {
     }
 }
 
+    /// Bundled copy of the yang-1989 playlist (128 channels). The online
+    /// address sits behind Cloudflare and 403s datacenter IPs, so the
+    /// bundled file is the reliable source; online refresh is best-effort.
+    static func bundled() -> [LiveChannel] {
+        guard let url = Bundle.main.url(forResource: "live-playlist", withExtension: "m3u"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        return parse(text, baseURL: URL(string: defaultURL))
+    }
+
+    /// Online playlist when reachable, bundled copy otherwise.
+    static func loadChannels() async -> [LiveChannel] {
+        if let online = try? await fetch(defaultURL), !online.isEmpty { return online }
+        return bundled()
+    }
+
 enum LivePlaylistError: LocalizedError {
     case badURL, http(Int), notPlaylist
     var errorDescription: String? {
@@ -300,7 +224,7 @@ struct LiveHomeView: View {
     /// unlike dart_simple_live which keys favorites by line URL).
     @State private var favorites: Set<String> = []
     @State private var showFavoritesOnly = false
-    /// Primary-line probe status by channel URL: 1 fast, 2 slow, 3 dead
+    /// Channel probe status by channel URL: 1 fast, 2 slow, 3 dead
     /// (borrowed from dart_simple_live's lineStatus probe).
     @State private var lineStatus: [String: Int] = [:]
     @State private var probeTask: Task<Void, Never>?
@@ -308,13 +232,15 @@ struct LiveHomeView: View {
     private static let favoritesKey = "stv.live.favoriteChannels"
 
     enum LiveSection: String, CaseIterable, Identifiable {
-        case tv, douyu, huya
+        case tv, douyu, huya, kuaishou, douyin
         var id: String { rawValue }
         var title: String {
             switch self {
             case .tv: return "电视直播"
             case .douyu: return "斗鱼"
             case .huya: return "虎牙"
+            case .kuaishou: return "快手"
+            case .douyin: return "抖音"
             }
         }
         var platform: LivePlatformKind? { LivePlatformKind(rawValue: rawValue) }
@@ -323,6 +249,8 @@ struct LiveHomeView: View {
             case .tv: return "tv.fill"
             case .douyu: return "fish.fill"
             case .huya: return "pawprint.fill"
+            case .kuaishou: return "bolt.fill"
+            case .douyin: return "music.note"
             }
         }
     }
@@ -510,7 +438,7 @@ struct LiveHomeView: View {
                             .fill(status == 1 ? Color.green : status == 2 ? Color.orange : Color.red)
                             .frame(width: 7, height: 7)
                     }
-                    Text(ch.lines.count > 1 ? "\(ch.group) · \(ch.lines.count)条线路" : ch.group)
+                    Text(ch.group)
                         .dsFont(12, relativeTo: .caption)
                         .foregroundStyle(STVTheme.secondary).lineLimit(1)
                 }
@@ -545,7 +473,7 @@ struct LiveHomeView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("https://epg.112114.xyz/pp.xml.gz", text: $draftEPGURL)
+                    TextField("https://iptv.yang-1989.xyz/epg.xml.gz", text: $draftEPGURL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -587,28 +515,19 @@ struct LiveHomeView: View {
         if loading { return }
         loading = true
         defer { loading = false }
-        do {
-            let fetched = try await LivePlaylist.fetch(LivePlaylist.defaultURL)
+        let fetched = await LivePlaylist.loadChannels()
+        if fetched.isEmpty {
+            error = "频道清单拉取失败"
+        } else {
             channels = fetched
             error = nil
             if let g = selectedGroup, !fetched.contains(where: { $0.group == g }) { selectedGroup = nil }
             startProbe(fetched)
-            // Backup lines merge in afterwards; the aptv list shows first
-            // and a slow/dead backup source never blocks it.
-            let backups = await LivePlaylist.fetchBackupLines()
-            if !backups.isEmpty, channels.map(\.url) == fetched.map(\.url) {
-                channels = LivePlaylist.mergeBackupLines(into: fetched, from: backups)
-            }
-        } catch is CancellationError {
-        } catch {
-            self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
     }
 
-    /// Probe each channel's primary line (Range GET, first byte only,
-    /// 8 at a time) and paint a status dot, borrowed from
-    /// dart_simple_live's line probe. Only primaries: probing every
-    /// backup line too would hammer the same few hosts.
+    /// Probe each channel (Range GET, first byte only, 8 at a time)
+    /// and paint a status dot.
     private func startProbe(_ list: [LiveChannel]) {
         probeTask?.cancel()
         lineStatus = [:]
@@ -688,18 +607,11 @@ private struct LivePlayerView: View {
                                     episodeLabel: "共\(episodes.count)个频道")
         detail.isLive = true
         let byIndex = channels
-        let rotator = LineRotator()
         return PlayerScreen(series: series, startIndex: start.index, detail: detail, resolve: { i in
             guard byIndex.indices.contains(i) else { throw LivePlaylistError.badURL }
             let ch = byIndex[i]
-            // First resolve plays the aptv line; a re-resolve shortly after
-            // (playback failed, user retried) rotates to the next backup
-            // line, borrowed from dart_simple_live's auto line switching.
-            let lines = ch.lines.isEmpty
-                ? [LiveLine(source: "aptv", url: ch.url, headers: ch.headers)] : ch.lines
-            let line = lines[rotator.nextIndex(for: i, count: lines.count)]
-            guard let url = URL(string: line.url) else { throw LivePlaylistError.badURL }
-            return .remote(url, line.headers)
+            guard let url = URL(string: ch.url) else { throw LivePlaylistError.badURL }
+            return .remote(url, ch.headers)
         })
     }
 
@@ -708,28 +620,5 @@ private struct LivePlayerView: View {
               let data = try? JSONSerialization.data(withJSONObject: ["logo": logo]),
               let s = String(data: data, encoding: .utf8) else { return nil }
         return s
-    }
-}
-
-/// Per-channel line rotation for the player resolve closure. A resolve
-/// within two minutes of the previous one is treated as a failure retry
-/// and advances to the next line; a fresh play long after starts over
-/// from the primary line.
-private final class LineRotator: @unchecked Sendable {
-    private let lock = NSLock()
-    private var state: [Int: (index: Int, at: Date)] = [:]
-
-    func nextIndex(for channel: Int, count: Int) -> Int {
-        guard count > 1 else { return 0 }
-        lock.lock()
-        defer { lock.unlock() }
-        let now = Date()
-        if let last = state[channel], now.timeIntervalSince(last.at) < 120 {
-            let next = (last.index + 1) % count
-            state[channel] = (next, now)
-            return next
-        }
-        state[channel] = (0, now)
-        return 0
     }
 }

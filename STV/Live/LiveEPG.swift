@@ -1,11 +1,10 @@
 import Foundation
 import Compression
 
-/// XMLTV programme guide for 电视直播. Default sources merged:
-/// epg.112114.xyz pp.xml.gz (522 channels, today only, but no CCTV1)
-/// + epg.51zmt.top e.xml (76 channels incl. CCTV1, today+tomorrow).
-/// epg.aptv.app now returns its website HTML for every path
-/// (2026-12-23 measured), so it can no longer be the default.
+/// XMLTV programme guide for 电视直播. Default is the yang-1989
+/// playlist's own x-tvg-url (epg.xml.gz); epg.112114.xyz +
+/// epg.51zmt.top merge in only as fallback fill for missing channels
+/// (yang host is behind Cloudflare and 403s some networks).
 struct LiveProgramme: Hashable {
     let start: Date
     let stop: Date
@@ -13,7 +12,8 @@ struct LiveProgramme: Hashable {
 }
 
 enum LiveEPG {
-    static let defaultURL = "https://epg.112114.xyz/pp.xml.gz"
+    static let defaultURL = "https://iptv.yang-1989.xyz/epg.xml.gz"
+    static let fallbackURL = "https://epg.112114.xyz/pp.xml.gz"
     static let supplementURL = "http://epg.51zmt.top:8000/e.xml"
     static let urlDefaultsKey = "stv.live.epgURL"
 
@@ -29,10 +29,13 @@ enum LiveEPG {
 
     static func fetch(_ urlString: String) async -> [String: [LiveProgramme]] {
         var raw = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Old stored APTV address returns website HTML now; treat as default.
-        if raw.isEmpty || raw.contains("epg.aptv.app") { raw = defaultURL }
+        // Old stored defaults (aptv / 112114) now map to the yang guide.
+        if raw.isEmpty || raw.contains("epg.aptv.app") || raw.contains("epg.112114.xyz") {
+            raw = defaultURL
+        }
         var candidates = [raw]
         if raw != defaultURL { candidates.append(defaultURL) }
+        candidates.append(fallbackURL)
         candidates.append(supplementURL)
         // Merge sources: first source wins per channel, later sources
         // only fill channels the earlier ones lack (e.g. CCTV1).
