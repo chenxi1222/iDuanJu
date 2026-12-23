@@ -2,7 +2,7 @@ name: STV
 options:
   bundleIdPrefix: com.local
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "26.0"
   createIntermediateGroups: true
 settings:
   SWIFT_VERSION: "5.0"
