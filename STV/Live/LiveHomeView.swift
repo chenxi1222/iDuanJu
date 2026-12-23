@@ -209,7 +209,6 @@ enum LivePlaylist {
         guard text.contains("#EXTINF") || text.contains("#genre#") else { throw LivePlaylistError.notPlaylist }
         return parse(text, baseURL: url)
     }
-}
 
     /// Bundled copy of the yang-1989 playlist (128 channels). The online
     /// address sits behind Cloudflare and 403s datacenter IPs, so the
@@ -225,6 +224,7 @@ enum LivePlaylist {
         if let online = try? await fetch(defaultURL), !online.isEmpty { return online }
         return bundled()
     }
+}
 
 enum LivePlaylistError: LocalizedError {
     case badURL, http(Int), notPlaylist
