@@ -26,7 +26,17 @@ enum LivePlaylist {
     /// 哔哩/歪歪/Twitch/SOOP…), merged into 电视直播 at the user's request
     /// even though those platforms also have their own tabs.
     static let extraURL = "https://live.yang-1989.eu.org/Live.m3u"
-    static let defaultURLs = [defaultURL, extraURL]
+    /// Backup subscription: Pixman (4GTV, 143 台湾频道) self-hosted on the
+    /// user's domestic Tencent Cloud box. Optional source — it must never
+    /// block refresh or count towards cache completeness (the box is a
+    /// free trial expiring ~2027-01-22, and its port may be closed).
+    /// Note the litv segment CDN only resolves in Taiwan, so playback
+    /// generally needs a 台湾/香港 proxy node; the list itself is backup.
+    static let pixmanURL = "http://119.91.32.82:5000/4gtv.m3u"
+    static let defaultURLs = [defaultURL, extraURL, pixmanURL]
+    /// Indices of the required subscriptions (yang ×2). The Pixman backup
+    /// (index 2) is best-effort only.
+    private static let requiredIndices = [0, 1]
 
     private static let signedKeys: Set<String> = [
         "sign", "signature", "sig", "token", "access_token", "auth", "auth_key",
@@ -203,7 +213,9 @@ enum LivePlaylist {
 
     static func fetchText(_ urlString: String) async throws -> String {
         guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
-              url.scheme?.lowercased() == "https" else {
+              url.scheme?.lowercased() == "https"
+                // Sole http exception: the self-hosted Pixman backup list.
+                || urlString == pixmanURL else {
             throw LivePlaylistError.badURL
         }
         var req = URLRequest(url: url)
@@ -276,10 +288,21 @@ enum LivePlaylist {
         return last <= 0 || Date().timeIntervalSince1970 - last >= refreshInterval
     }
 
+    /// Parse one subscription's text; Pixman groups get a prefix so its
+    /// generic 綜合/新聞財經 chips don't mix with the yang groups.
+    private static func channels(from text: String, index: Int) -> [LiveChannel] {
+        let parsed = parse(text, baseURL: URL(string: defaultURLs[index]))
+        guard index == 2 else { return parsed }
+        return parsed.map {
+            LiveChannel(index: $0.index, name: $0.name, group: "Pixman·\($0.group)",
+                        logo: $0.logo, tvgName: $0.tvgName, url: $0.url, headers: $0.headers)
+        }
+    }
+
     private static func cachedChannels(for index: Int) -> [LiveChannel] {
         guard let url = cacheURL(for: index),
               let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-        return parse(text, baseURL: URL(string: defaultURLs[index]))
+        return channels(from: text, index: index)
     }
 
     /// Last successfully fetched playlists from disk, merged + deduped.
@@ -287,10 +310,11 @@ enum LivePlaylist {
         merged(defaultURLs.indices.map { cachedChannels(for: $0) })
     }
 
-    /// True when every subscription has a cached copy. An old install may
-    /// only have the first list cached; that must not count as fresh.
+    /// True when every required subscription has a cached copy. An old
+    /// install may only have the first list cached; that must not count
+    /// as fresh. The Pixman backup never counts (best-effort only).
     private static var cacheComplete: Bool {
-        defaultURLs.indices.allSatisfy { !cachedChannels(for: $0).isEmpty }
+        requiredIndices.allSatisfy { !cachedChannels(for: $0).isEmpty }
     }
 
     private static func saveCache(_ text: String, for index: Int) {
@@ -300,7 +324,7 @@ enum LivePlaylist {
         try? text.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    /// Fetch + cache both subscriptions now (concurrently) and return the
+    /// Fetch + cache all subscriptions now (concurrently) and return the
     /// merged, deduped channels. A source that fails falls back to its
     /// cache, then to the bundled snapshot, so one dead list never halves
     /// the channel list. Nil only when nothing could be fetched at all.
@@ -308,12 +332,13 @@ enum LivePlaylist {
     static func refreshNow() async -> [LiveChannel]? {
         async let first = try? fetchText(defaultURLs[0])
         async let second = try? fetchText(defaultURLs[1])
-        let texts = [await first, await second]
+        async let third = try? fetchText(defaultURLs[2])
+        let texts = [await first, await second, await third]
         var lists: [[LiveChannel]] = []
         var fetchedAny = false
         for (index, text) in texts.enumerated() {
             if let text {
-                let channels = parse(text, baseURL: URL(string: defaultURLs[index]))
+                let channels = channels(from: text, index: index)
                 if !channels.isEmpty {
                     saveCache(text, for: index)
                     lists.append(channels)
@@ -325,13 +350,15 @@ enum LivePlaylist {
             lists.append(cache)
         }
         guard fetchedAny else { return nil }
-        if texts.allSatisfy({ $0 != nil }) {
+        // Only the required yang lists gate the 6-hour timer; a dead
+        // Pixman backup must not force a refresh on every launch.
+        if requiredIndices.allSatisfy({ texts[$0] != nil }) {
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastRefreshKey)
         }
         // Bundled snapshot only as filler when a source failed with no
         // cache; appending it always would resurrect removed channels.
         // Dedup keeps the fresh entries first.
-        if lists.contains(where: { $0.isEmpty }) {
+        if requiredIndices.contains(where: { lists[$0].isEmpty }) {
             return merged(lists + [bundled()])
         }
         return merged(lists)
