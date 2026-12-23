@@ -131,7 +131,11 @@ struct LivePlatformView: View {
                 .dsFont(14, .medium, relativeTo: .body)
                 .foregroundStyle(STVTheme.text).lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
+                if !room.avatar.isEmpty {
+                    CoverView(url: room.avatar, corner: 9, maxPixelSize: CoverPixels.thumb)
+                        .frame(width: 18, height: 18).clipShape(Circle())
+                }
                 Text(room.anchor).lineLimit(1)
                 if !room.category.isEmpty {
                     Text("·").foregroundStyle(STVTheme.tertiary)

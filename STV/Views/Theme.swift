@@ -388,9 +388,15 @@ private struct LocalInterfaceStyleHost: UIViewRepresentable {
 struct GlassChip: View {
     let title: String
     let selected: Bool
+    var systemImage: String? = nil
     let action: () -> Void
     var body: some View {
-        Button { DS.tick(); action() } label: { Text(title) }
+        Button { DS.tick(); action() } label: {
+            HStack(spacing: 5) {
+                if let systemImage { Image(systemName: systemImage) }
+                Text(title)
+            }
+        }
             .buttonStyle(ToneChipStyle(on: selected))
             .accessibilityAddTraits(selected ? .isSelected : [])
     }

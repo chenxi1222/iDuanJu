@@ -93,6 +93,7 @@ enum HuyaLive {
                 title: title,
                 anchor: liveStr(item["nick"]),
                 cover: cover,
+                avatar: liveStr(item["avatar180"]),
                 online: heat(item["totalCount"]),
                 category: liveStr(item["gameFullName"])
             ))
@@ -137,6 +138,7 @@ enum HuyaLive {
                     title: title,
                     anchor: liveStr(item["game_nick"]),
                     cover: liveStr(item["game_screenshot"]),
+                    avatar: liveStr(item["game_avatarUrl180"]),
                     online: heat(item["game_total_count"]),
                     category: liveStr(item["gameName"])
                 ))

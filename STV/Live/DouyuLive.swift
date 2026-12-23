@@ -128,6 +128,7 @@ enum DouyuLive {
                 title: liveStr(item["rn"]),
                 anchor: liveStr(item["nn"]),
                 cover: liveStr(item["rs16"]),
+                avatar: liveStr(item["av"]),
                 online: liveInt(item["ol"]),
                 category: liveStr(item["c2name"])
             ))
@@ -167,6 +168,7 @@ enum DouyuLive {
                 title: liveStr(item["roomName"]),
                 anchor: liveStr(item["nickName"]),
                 cover: liveStr(item["roomSrc"]),
+                avatar: liveStr(item["avatar"]),
                 // hot 是 "326.0万" 这类字符串。
                 online: liveParseHeat(liveStr(item["hot"])),
                 category: liveStr(item["cateName"])

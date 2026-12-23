@@ -26,6 +26,7 @@ struct LiveRoomItem: Identifiable, Hashable {
     let title: String
     let anchor: String
     let cover: String
+    var avatar: String = ""
     /// Heat / online value as reported by the platform (not always a real
     /// viewer count).
     let online: Int64

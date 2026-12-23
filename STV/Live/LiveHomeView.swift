@@ -163,6 +163,13 @@ struct LiveHomeView: View {
             }
         }
         var platform: LivePlatformKind? { LivePlatformKind(rawValue: rawValue) }
+        var icon: String {
+            switch self {
+            case .tv: return "tv.fill"
+            case .douyu: return "fish.fill"
+            case .huya: return "pawprint.fill"
+            }
+        }
     }
 
     private var searchPlaceholder: String {
@@ -298,7 +305,7 @@ struct LiveHomeView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 8) {
                     ForEach(LiveSection.allCases) { item in
-                        GlassChip(title: item.title, selected: section == item) { section = item }
+                        GlassChip(title: item.title, selected: section == item, systemImage: item.icon) { section = item }
                     }
                 }.padding(.horizontal, 16)
             }
