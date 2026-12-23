@@ -188,10 +188,21 @@ enum HuyaLive {
         }
 
         // 线路顺序：TX 优先，其次 HS / AL（2026-12-23 实测 AL 线路
-        // https 返回 403、HS 时通时不通，TX 稳定）。逐线探测播放列表，
-        // 选第一条真正返回 #EXTM3U 的，避免把 403 线路交给播放器
-        // （真机报片源拒绝访问 -1102/-12660）。
+        // https 返回 403、HS 时通时不通，TX 稳定）。
         let ordered = lines.sorted { cdnRank(liveStr($0["sCdnType"])) < cdnRank(liveStr($1["sCdnType"])) }
+        // 优先 FLV 直连（与斗鱼同一条 .remote+头 路径，MPV 播放）：
+        // 2026-12-23 实测 TX/HS FLV https 均 200 返回 FLV 头。HLS 经
+        // LocalHLSProxy 转发在真机报 MPV loading failed (-13)：直播
+        // 播放列表只有 3 个分片约 8 秒窗口，代理逐片转发+播放器轮询
+        // 容易过期/断流；FLV 是连续流，无此问题且延迟更低。
+        for line in ordered where liveStr(line["sCdnType"]).uppercased() != "AL" {
+            if let flv = flvURL(line: line, bitRate: bitRate) {
+                return LivePlayStream(url: flv, headers: mobileHeaders,
+                                      qualityName: qualityName)
+            }
+        }
+        // HLS 兜底：逐线探测播放列表，选第一条真正返回 #EXTM3U 的，
+        // 避免把 403 线路交给播放器（真机报片源拒绝访问 -1102/-12660）。
         var firstCandidate: URL?
         for line in ordered {
             guard let playURL = hlsURL(line: line, bitRate: bitRate) else { continue }
@@ -231,6 +242,33 @@ enum HuyaLive {
               let http, http.statusCode == 200,
               let text = String(data: data, encoding: .utf8) else { return false }
         return text.contains("#EXTM3U")
+    }
+
+    /// 拼 FLV 地址：{sFlvUrl 换 https}/{sStreamName}.flv?{sFlvAntiCode}，
+    /// 非原画档追加 &ratio={iBitRate}。
+    private static func flvURL(line: [String: Any], bitRate: Int64) -> URL? {
+        let streamName = liveStr(line["sStreamName"])
+        var base = liveStr(line["sFlvUrl"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if streamName.isEmpty || base.isEmpty { return nil }
+        if base.hasPrefix("http://") {
+            base = "https://" + String(base.dropFirst("http://".count))
+        } else if base.hasPrefix("//") {
+            base = "https:" + base
+        } else if !base.hasPrefix("https://") {
+            base = "https://" + base
+        }
+        while base.hasSuffix("/") { base = String(base.dropLast()) }
+        var antiCode = liveStr(line["sFlvAntiCode"])
+        while antiCode.hasPrefix("?") || antiCode.hasPrefix("&") {
+            antiCode = String(antiCode.dropFirst())
+        }
+        var urlString = "\(base)/\(streamName).flv"
+        if !antiCode.isEmpty { urlString += "?\(antiCode)" }
+        if bitRate > 0 {
+            urlString += (antiCode.isEmpty ? "?" : "&") + "ratio=\(bitRate)"
+        }
+        guard let url = URL(string: urlString), url.scheme == "https" else { return nil }
+        return url
     }
 
     /// 拼 HLS 地址：{sHlsUrl 换 https}/{sStreamName}.m3u8?{sHlsAntiCode}，

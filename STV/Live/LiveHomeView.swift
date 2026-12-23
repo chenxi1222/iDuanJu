@@ -6,6 +6,7 @@ struct LiveChannel: Identifiable, Hashable {
     let name: String
     let group: String
     let logo: String
+    let tvgName: String
     let url: String
     let headers: [String: String]
     var id: String { "\(index)|\(url)" }
@@ -24,8 +25,14 @@ enum LivePlaylist {
     /// Domestic VPS relay for TV live (http sources + anti-leech headers).
     /// Token is user-filled in settings, never hardcoded (public repo).
     static let proxyBase = "http://119.91.32.82:9322"
-    static func proxied(_ raw: String) -> URL? {
+    static func proxied(_ raw: String, headers: [String: String] = [:]) -> URL? {
         let token = UserDefaults.standard.string(forKey: proxyTokenKey) ?? ""
+        // https 且无防盗链头的频道直连：国内免费机出网带宽实测约
+        // 2.7 Mbps，低于央视等频道约 3.3 Mbps 码率，全走代理必卡；
+        // 代理只留给 http 源（ATS 拦截）和带头的源。
+        if raw.lowercased().hasPrefix("https://"), headers.isEmpty {
+            return URL(string: raw)
+        }
         guard !token.isEmpty else { return URL(string: raw) }
         let b64 = Data(raw.utf8).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
@@ -82,7 +89,7 @@ enum LivePlaylist {
 
     static func parse(_ text: String) -> [LiveChannel] {
         var out: [LiveChannel] = []
-        var pending: (name: String, group: String, logo: String, headers: [String: String])?
+        var pending: (name: String, group: String, logo: String, tvgName: String, headers: [String: String])?
         var fallbackGroup: String?
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -105,6 +112,7 @@ enum LivePlaylist {
                     name: name,
                     group: attribute("group-title", in: line) ?? fallbackGroup ?? "全部频道",
                     logo: attribute("tvg-logo", in: line) ?? "",
+                    tvgName: attribute("tvg-name", in: line) ?? attribute("tvg-id", in: line) ?? "",
                     headers: headers
                 )
             } else if line.hasPrefix("#EXTGRP:") {
@@ -131,7 +139,7 @@ enum LivePlaylist {
                 guard let p = pending, !p.name.isEmpty, !isPlatformLiveGroup(p.group),
                       isPlayable(line) else { continue }
                 out.append(LiveChannel(index: out.count, name: p.name, group: p.group,
-                                       logo: p.logo, url: line, headers: p.headers))
+                                       logo: p.logo, tvgName: p.tvgName, url: line, headers: p.headers))
             }
         }
         return out
@@ -182,6 +190,9 @@ struct LiveHomeView: View {
     @State private var draftURL = ""
     @AppStorage(LivePlaylist.proxyTokenKey) private var proxyToken = ""
     @State private var draftProxyToken = ""
+    @AppStorage(LiveEPG.urlDefaultsKey) private var epgURL = LiveEPG.defaultURL
+    @State private var draftEPGURL = ""
+    @State private var epg: [String: [LiveProgramme]] = [:]
     /// Flat top-level sections: 电视直播 (M3U) alongside the four platforms.
     @State private var section: LiveSection = .tv
     @State private var searchNonce = 0
@@ -377,6 +388,17 @@ struct LiveHomeView: View {
                     .foregroundStyle(STVTheme.text).lineLimit(1)
                 Text(ch.group).dsFont(12, relativeTo: .caption)
                     .foregroundStyle(STVTheme.secondary).lineLimit(1)
+                let guide = LiveEPG.nowNext(in: epg, tvgName: ch.tvgName, name: ch.name)
+                if let now = guide.now {
+                    Text("\(now.start.formatted(date: .omitted, time: .shortened)) \(now.title)")
+                        .dsFont(12, relativeTo: .caption)
+                        .foregroundStyle(STVTheme.accent).lineLimit(1)
+                }
+                if let next = guide.next {
+                    Text("下一 \(next.start.formatted(date: .omitted, time: .shortened)) \(next.title)")
+                        .dsFont(12, relativeTo: .caption)
+                        .foregroundStyle(STVTheme.tertiary).lineLimit(1)
+                }
             }
             Spacer(minLength: 0)
             Image(systemName: "play.circle.fill").font(.system(size: 20))
@@ -406,6 +428,14 @@ struct LiveHomeView: View {
                 } header: { Text("电视直播代理") } footer: {
                     Text("填入后电视直播经国内 VPS 中转，http 源（如央视）也能播。")
                 }
+                Section {
+                    TextField("https://epg.aptv.app/pp.xml.gz", text: $draftEPGURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: { Text("节目单（EPG）") } footer: {
+                    Text("XMLTV 节目单，频道列表显示当前与下一节目。默认 APTV 节目单。")
+                }
                 if draftURL != LivePlaylist.defaultURL {
                     Section {
                         Button("恢复默认清单") { draftURL = LivePlaylist.defaultURL }
@@ -422,6 +452,7 @@ struct LiveHomeView: View {
                     Button("保存并拉取") {
                         playlistURL = draftURL.trimmingCharacters(in: .whitespacesAndNewlines)
                         proxyToken = draftProxyToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                        epgURL = draftEPGURL.trimmingCharacters(in: .whitespacesAndNewlines)
                         showURLSettings = false
                         selectedGroup = nil
                         Task { await load() }
@@ -436,10 +467,12 @@ struct LiveHomeView: View {
     private func openURLSettings() {
         draftURL = playlistURL
         draftProxyToken = proxyToken
+        draftEPGURL = epgURL
         showURLSettings = true
     }
 
     private func load() async {
+        Task { epg = await LiveEPG.fetch(epgURL) }
         if loading { return }
         loading = true
         defer { loading = false }
@@ -477,7 +510,7 @@ private struct LivePlayerView: View {
         detail.isLive = true
         let byIndex = channels
         return PlayerScreen(series: series, startIndex: start.index, detail: detail, resolve: { i in
-            guard byIndex.indices.contains(i), let url = LivePlaylist.proxied(byIndex[i].url) else {
+            guard byIndex.indices.contains(i), let url = LivePlaylist.proxied(byIndex[i].url, headers: byIndex[i].headers) else {
                 throw LivePlaylistError.badURL
             }
             return .remote(url, byIndex[i].headers)
