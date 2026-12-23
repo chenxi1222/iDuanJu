@@ -6,12 +6,14 @@ import Foundation
 /// `huya_site.dart`。以下接口于 2026-12-22 实测匿名可用（无需登录、
 /// 无需 Cookie），全部实时请求，不缓存分类与房间数据。
 ///
-/// 播放借鉴 June6699/dart_simple_live 现行做法：FLV + wup TARS
-/// `getCdnTokenInfoEx` 换 sFlvToken（ctype=huya_pc_exe）后本地重签名
-/// （buildAntiCode），播放请求头只带 HYSDK UA。2026-12-23 实测：
-/// 该链路 FLV 持续拉流 10MB/12s 不断；移动站页面 antiCode
-/// （ctype=tars_mobile）直拼 FLV 或换移动 UA 都会播几秒被 CDN 踢
-/// （真机 -1102/-12660）。wup 失败时回退移动站 HLS antiCode。
+/// 播放严格对齐 June6699/dart_simple_live 现行做法（汇流直播同为
+/// libmpv 直连 FLV，闭源无源码可对照）：FLV + wup TARS
+/// `getCdnTokenInfoEx` 换 sFlvToken（固定 pc_exe 身份）后按上游
+/// buildAntiCode 原样重签名，播放请求头只带 HYSDK UA。
+/// 2026-12-24 真机 MPV loading failed (-13)：此前混入 PureLive 的
+/// 随机 SDK 身份、fm 模板替换、丢 fm、多带 Origin/Referer、t 缺省
+/// 100 等变体，机房 IP 拉流正常但国内 CDN 节点校验更严被拒，
+/// 故全部回退上游原样。wup 失败时回退移动站 HLS antiCode。
 enum HuyaLive {
     private static let userAgent =
         "Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 " +
@@ -21,27 +23,10 @@ enum HuyaLive {
         ["User-Agent": userAgent, "Referer": "https://m.huya.com/"]
     }
 
-    /// 播放/wup 请求的 HYSDK 客户端指纹（与上游 PlatformIdentity 一致，
-    /// 换移动 UA 实测 FLV 播几秒被踢）。
+    /// 播放/wup 请求的 HYSDK 客户端指纹（与上游 PlatformIdentity
+    /// 逐字一致，含逗号后空格；换移动 UA 实测 FLV 播几秒被踢）。
     private static let hysdkUA =
-        "HYSDK(Windows,30000002)_APP(pc_exe&7100004&official)_SDK(trans&2.40.0.6448)"
-
-    /// wup 请求的随机 SDK 身份（借鉴 PureLive requestHuyaUA：固定
-    /// pc_exe&7060000 更易被风控识别，随机平台/子版本/API Level）。
-    private static var requestHuyaUA: String {
-        let platforms: [(name: String, version: String, api: Bool)] = [
-            ("adr", "13.1.0", true), ("ios", "13.1.0", false),
-            ("huya_nftv", "2.6.10", true), ("pc_exe", "7000000", false),
-        ]
-        let platform = platforms.randomElement()!
-        var version = platform.version
-        if platform.name == "adr" || platform.name == "huya_nftv" {
-            version += ".\(Int.random(in: 3000..<5000))"
-        }
-        var ua = "\(platform.name)&\(version)&official"
-        if platform.api { ua += "&\(Int.random(in: 28..<37))" }
-        return ua
-    }
+        "HYSDK(Windows, 30000002)_APP(pc_exe&7060000&official)_SDK(trans&2.32.3.5646)"
 
     /// 签名毫秒单调递增（PureLive：seqid 相同会被 CDN 判重复连接关闭）。
     private static var lastSignatureMillis: Int64 = 0
@@ -236,11 +221,11 @@ enum HuyaLive {
             // 交给播放器，失败重试会重新解析签名。
             for line in ordered where !liveStr(line["sFlvUrl"]).isEmpty {
                 if let flv = await flvURL(line: line, presenterUid: presenterUid, bitRate: bitRate) {
+                    // 上游播放头只带 user-agent，多带 Origin/Referer
+                    // 国内 CDN 节点可能判签名与指纹不一致而拒绝。
                     return LivePlayStream(
                         url: flv,
-                        headers: ["User-Agent": hysdkUA,
-                                  "Origin": "https://www.huya.com",
-                                  "Referer": "https://www.huya.com/\(roomId)"],
+                        headers: ["User-Agent": hysdkUA],
                         qualityName: qualityName)
                 }
             }
@@ -299,21 +284,21 @@ enum HuyaLive {
         return URL(string: urlString)
     }
 
-    /// 上游 buildAntiCode：用 wup token 的 fm/wsTime/fs/ctype 重算 wsSecret。
+    /// 上游 buildAntiCode 原样移植：fm 解码取 `_` 前段作 secretPrefix，
+    /// 输出只含上游那组参数（fm 保留在 URL 里、t 缺省 0、wsTime 不改大小写）。
     private static func buildAntiCode(stream: String, presenterUid: Int64, token: String) -> String? {
         var params: [String: String] = [:]
         for pair in token.split(separator: "&") {
             let kv = pair.split(separator: "=", maxSplits: 1)
             if kv.count == 2 { params[String(kv[0])] = String(kv[1]) }
         }
-        guard let fmEncoded = params["fm"], let wsTimeRaw = params["wsTime"],
+        guard let fmEncoded = params["fm"], let wsTime = params["wsTime"],
               let fmData = Data(base64Encoded: fmEncoded.removingPercentEncoding ?? fmEncoded),
               let fm = String(data: fmData, encoding: .utf8),
-              fm.contains("$0"), fm.contains("$1"), fm.contains("$2"), fm.contains("$3")
+              let secretPrefix = fm.split(separator: "_").first
         else { return nil }
-        let wsTime = wsTimeRaw.lowercased()
         let ctype = params["ctype"] ?? "huya_pc_exe"
-        let platformId = Int64(params["t"] ?? "100") ?? 100
+        let platformId = Int64(params["t"] ?? "0") ?? 0
         let isWap = platformId == 103
         let nowMillis = Int64(Date().timeIntervalSince1970 * 1000)
         let millis = max(nowMillis, lastSignatureMillis + 1)
@@ -324,25 +309,18 @@ enum HuyaLive {
         let rotated = ((low << 8) | (low >> 24)) & 0xFFFF_FFFF
         let convertUid = Int64(bitPattern: (UInt64(bitPattern: presenterUid) & ~UInt64(0xFFFF_FFFF)) | rotated)
         let calcUid = isWap ? presenterUid : convertUid
-        // PureLive：fm 是完整签名模板，$0-$3 原位替换；fm 本身是
-        // 签名材料不进播放 URL（官方播放器同样省略）。
-        let secretStr = fm
-            .replacingOccurrences(of: "$0", with: "\(calcUid)")
-            .replacingOccurrences(of: "$1", with: stream)
-            .replacingOccurrences(of: "$2", with: secretHash)
-            .replacingOccurrences(of: "$3", with: wsTime)
+        let secretStr = "\(secretPrefix)_\(calcUid)_\(stream)_\(secretHash)_\(wsTime)"
         let wsSecret = liveMD5Hex(secretStr)
-        var out = params
-        for key in ["wsSecret", "seqid", "u", "uid", "uuid", "fm"] { out[key] = nil }
-        out["wsSecret"] = wsSecret
-        out["wsTime"] = wsTime
-        out["seqid"] = "\(seqId)"
-        out["ctype"] = ctype
-        out["ver"] = "1"
-        out["fs"] = params["fs"] ?? "bgct"
-        out["t"] = "\(platformId)"
-        var parts = out.sorted { $0.key < $1.key }
-            .map { "\($0.key)=\(LiveHTTP.enc($0.value.removingPercentEncoding ?? $0.value))" }
+        var parts = [
+            "wsSecret=\(wsSecret)",
+            "wsTime=\(wsTime)",
+            "seqid=\(seqId)",
+            "ctype=\(ctype)",
+            "ver=1",
+            "fs=\(params["fs"] ?? "")",
+            "fm=\(LiveHTTP.enc(fmEncoded.removingPercentEncoding ?? fmEncoded))",
+            "t=\(platformId)",
+        ]
         if isWap {
             let ct = (Double(Int64(wsTime, radix: 16) ?? 0) + Double.random(in: 0..<1)) * 1000
             let uuid = Int64(((ct.truncatingRemainder(dividingBy: 1e10) + Double.random(in: 0..<1)) * 1e3)
@@ -359,7 +337,7 @@ enum HuyaLive {
     private static func cdnToken(streamName: String) async -> String? {
         var uid = Data()
         uid += Tars.int(0, tag: 0) + Tars.string("", tag: 1) + Tars.string("", tag: 2)
-        uid += Tars.string(requestHuyaUA, tag: 3)
+        uid += Tars.string("pc_exe&7060000&official", tag: 3)
         uid += Tars.string("", tag: 4) + Tars.int(0, tag: 5)
         uid += Tars.string("", tag: 6) + Tars.string("", tag: 7)
         var req = Data()
@@ -379,7 +357,7 @@ enum HuyaLive {
         guard let (data, http) = try? await LiveHTTP.data(
             url: "https://wup.huya.com", method: "POST",
             headers: ["Content-Type": "application/x-wup", "User-Agent": hysdkUA,
-                      "Origin": "https://www.huya.com", "Referer": "https://www.huya.com/"],
+                      "Origin": "https://m.huya.com/", "Referer": "https://m.huya.com/"],
             body: payload),
               let http, http.statusCode == 200, data.count > 4 else { return nil }
         // RequestPacket.sBuffer(tag7) -> map tag0 -> "tRsp" -> struct tag0 sFlvToken
