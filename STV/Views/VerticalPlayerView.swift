@@ -55,6 +55,7 @@ struct PlayerScreen: View {
     @StateObject private var co: PlaybackCoordinator
     @State private var seasons: [HGSeries] = []
     @ObservedObject private var danmaku = DanmakuSettings.shared
+    @ObservedObject private var liveQuality = LiveQualityCenter.shared
     /// 画面铺满 (aspectFill) vs 完整自适应 (aspect) — hongguo-open-player fitMode.
     @AppStorage("stv.player.fill") private var fillScreen = false
     /// Technical info strip (⋯ → 技术信息).
@@ -1254,6 +1255,19 @@ struct PlayerScreen: View {
         return nil
     }
 
+    /// 斗鱼画质档（当前房间的 multirates）；其他平台/电视为空。
+    private var douyuQualities: [LiveQualityOption] {
+        guard Self.livePlatform(seriesId: series.seriesId) == .douyu,
+              let i = co.current, co.episodes.indices.contains(i),
+              liveQuality.roomId == co.episodes[i].vid
+        else { return [] }
+        return liveQuality.options
+    }
+
+    private var douyuQualityName: String? {
+        douyuQualities.first(where: { $0.id == liveQuality.selectedId })?.name
+    }
+
     /// The bottom actions, one list for both orientations and every kind of source.
     private func actions(_ i: Int) -> [PlayerAction] {
         let track = PlayerAction(id: "player.audio", a11y: "音轨与字幕", symbol: "captions.bubble", title: "音轨字幕",
@@ -1272,10 +1286,13 @@ struct PlayerScreen: View {
         }
         if co.isLive {
             let count = co.streams[i]?.count ?? 1
+            let qualityAction = douyuQualities.isEmpty
+                ? PlayerAction(id: "player.quality", a11y: "线路", symbol: "antenna.radiowaves.left.and.right", title: "线路",
+                               value: count > 1 ? "\(count)" : nil, active: panel == .quality) { toggle(.quality) }
+                : PlayerAction(id: "player.quality", a11y: "画质", symbol: "sparkles.tv", title: "画质",
+                               value: douyuQualityName, active: panel == .quality) { toggle(.quality) }
             var liveActions: [PlayerAction] = [
-                channels, guide,
-                PlayerAction(id: "player.quality", a11y: "线路", symbol: "antenna.radiowaves.left.and.right", title: "线路",
-                             value: count > 1 ? "\(count)" : nil, active: panel == .quality) { toggle(.quality) },
+                channels, guide, qualityAction,
                 PlayerAction(id: "player.fill", a11y: "画面比例", symbol: "aspectratio", title: "画面", value: fillScreen ? "铺满" : "适应") {
                     fillScreen.toggle(); showOSD(fillScreen ? "画面：铺满全屏" : "画面：完整自适应")
                 },
@@ -1386,9 +1403,16 @@ struct PlayerScreen: View {
         case .quality:
             ScrollView {
                 QualityPopover(streams: co.streams[i] ?? [], chosen: co.chosen[i], sources: sourceRows,
-                               streamsTitle: co.isLive ? "线路" : longForm ? series.source.streamSectionTitle : "画质",
+                               streamsTitle: !douyuQualities.isEmpty ? "画质" : co.isLive ? "线路" : longForm ? series.source.streamSectionTitle : "画质",
                                lines: co.lines, lineIndex: co.lineIndex,
-                               onLine: { idx in co.selectLine(idx); closePanel() }) { s in
+                               onLine: { idx in co.selectLine(idx); closePanel() },
+                               liveQualities: douyuQualities,
+                               liveQualitySelectedId: liveQuality.selectedId,
+                               onPickLiveQuality: { q in
+                                   DouyuLive.setSessionQuality(rate: q.id)
+                                   co.reopenCurrentStream()
+                                   closePanel()
+                               }) { s in
                     co.choose(s, for: i); closePanel()
                 }
             }.scrollIndicators(.hidden)

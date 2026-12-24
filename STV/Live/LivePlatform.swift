@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Combine
 
 /// Platform live （斗鱼/虎牙） shared models and HTTP helpers.
 ///
@@ -55,6 +56,32 @@ struct LivePlayStream {
     let url: URL
     let headers: [String: String]
     let qualityName: String
+}
+
+/// One selectable live quality tier (斗鱼 multirates 一档）。
+struct LiveQualityOption: Identifiable, Hashable {
+    /// Platform tier id （斗鱼 rate 值，如 "3" = 超清）。
+    let id: String
+    let name: String
+    let detail: String
+}
+
+/// Quality tiers of the room currently resolving, published by the
+/// platform client so the player chrome can offer manual switching
+/// without threading options through the single-source resolver.
+/// Keyed by room id: stale options from another room never show.
+@MainActor
+final class LiveQualityCenter: ObservableObject {
+    static let shared = LiveQualityCenter()
+    @Published private(set) var roomId = ""
+    @Published private(set) var options: [LiveQualityOption] = []
+    @Published private(set) var selectedId = ""
+
+    func publish(roomId: String, options: [LiveQualityOption], selectedId: String) {
+        self.roomId = roomId
+        self.options = options
+        self.selectedId = selectedId
+    }
 }
 
 struct LivePlatformError: LocalizedError {

@@ -192,17 +192,40 @@ enum DouyuLive {
         ]
     }
 
+    /// 本次运行内手动选的画质档（rate 值）；nil = 默认标准画质。
+    /// 不持久化：每次启动都回到默认档，避免测一次高画质后
+    /// 以后全是高码率。手动切换只影响本次运行。
+    private static var sessionQualityRate: String?
+
+    static func setSessionQuality(rate: String) {
+        sessionQualityRate = rate.isEmpty ? nil : rate
+    }
+
+    /// 默认标准画质：优先超清（720P），没有超清时最多到蓝光
+    /// （1080P），再没有就高清；原画（2K/高码率）只在手动选
+    /// 或只剩这一档时才用，避免默认高码率卡画面。
+    private static func defaultTierIndex(
+        _ tiers: [(rate: String, name: String, bit: Int64)]
+    ) -> Int {
+        if let want = sessionQualityRate,
+           let i = tiers.firstIndex(where: { $0.rate == want }) { return i }
+        for keyword in ["超清", "蓝光", "高清", "1080"] {
+            if let i = tiers.firstIndex(where: { $0.name.contains(keyword) }) { return i }
+        }
+        return tiers.indices.min(by: { tiers[$0].bit < tiers[$1].bit }) ?? 0
+    }
+
     /// 回退 SimpleLive (dart_simple_live douyu_site.dart) 取流方式，
-    /// 不再用 py/plain 参数、画质封顶与探速降档：
+    /// 不再用 py/plain 参数与探速降档：
     /// - 签名只算一次（固定 did，见 deviceId），菜单与各线路共用；
     /// - 菜单请求带 rate=-1&ver=Douyu_223061205&iar=1&ive=1&
     ///   hevc=0&fa=0，拿 multirates 与 cdnsWithName；
-    /// - 线路按 cdnsWithName 顺序、scdn 开头的排最后；画质取
-    ///   multirates 第一档（最高档，服务端对匿名请求实际返回
-    ///   蓝光档）；逐线路以同一签名 + cdn + rate 请求播放地址。
+    /// - 线路按 cdnsWithName 顺序、scdn 开头的排最后；画质默认
+    ///   标准档（见 defaultTierIndex），播放器里可手动切换全部
+    ///   multirates 档位；逐线路以同一签名 + cdn + rate 取流。
     /// 本 App 是单流接口：候选线路轮换起点随连续重解析（Failover/
     /// 手动重试）前进，等价于 SimpleLive 播放器按 urls 顺序换线；
-    /// 本次选中的线路取流失败时顺延下一条，不直接报错。
+    /// 选中档全部线路失败时先顺延更低档、再试更高档，不直接报错。
     static func playStream(roomId: String) async throws -> LivePlayStream {
         let rid = roomId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rid.isEmpty else { throw LivePlatformError("斗鱼房间号无效") }
@@ -226,31 +249,58 @@ enum DouyuLive {
         }
         if lines.isEmpty { lines = [(cdn: "", name: "")] }
 
-        // 画质：multirates 第一档（最高档）；菜单为空时用菜单本身的流。
-        let top = liveArray(menu["multirates"]).first
-        let rate = top.map { liveStr($0["rate"]) } ?? ""
-        let qualityName = top.map { liveStr($0["name"]) } ?? ""
-        guard !rate.isEmpty else {
+        // 画质档：multirates 全部保留供手动切换，按 rate 去重。
+        var seenRates = Set<String>()
+        let tiers: [(rate: String, name: String, bit: Int64)] =
+            liveArray(menu["multirates"]).compactMap { row in
+                let rate = liveStr(row["rate"])
+                guard !rate.isEmpty, seenRates.insert(rate).inserted else { return nil }
+                let name = liveStr(row["name"])
+                return (rate: rate,
+                        name: name.isEmpty ? "画质\(rate)" : name,
+                        bit: liveInt(row["bit"]))
+            }
+        let options = tiers.map { tier in
+            LiveQualityOption(
+                id: tier.rate, name: tier.name,
+                detail: tier.bit > 0
+                    ? String(format: "%.1f Mbps", Double(tier.bit) / 1000)
+                    : "")
+        }
+        guard !tiers.isEmpty else {
+            await MainActor.run {
+                LiveQualityCenter.shared.publish(
+                    roomId: rid, options: [], selectedId: "")
+            }
             return try stream(
-                from: menu,
-                qualityName: qualityName.isEmpty ? "最高画质" : qualityName,
-                lineName: lines[0].name)
+                from: menu, qualityName: "最高画质", lineName: lines[0].name)
         }
 
-        let start = nextCandidateIndex(roomId: rid, count: lines.count)
-        let rotated = Array(lines[start...]) + Array(lines[..<start])
+        let startTier = defaultTierIndex(tiers)
+        // 尝试顺序：选中档 → 更低档 → 更高档。
+        let tierOrder = [startTier]
+            + Array((startTier + 1)..<tiers.count)
+            + Array((0..<startTier).reversed())
+        let startLine = nextCandidateIndex(roomId: rid, count: lines.count)
+        let rotated = Array(lines[startLine...]) + Array(lines[..<startLine])
         var lastError: Error?
-        for line in rotated {
-            do {
-                let data = try await fetchPlayData(
-                    headers: headers, playURL: playURL,
-                    form: "\(signed)&cdn=\(line.cdn)&rate=\(rate)")
-                return try stream(
-                    from: data,
-                    qualityName: qualityName.isEmpty ? "最高画质" : qualityName,
-                    lineName: line.name)
-            } catch {
-                lastError = error
+        for tierIndex in tierOrder {
+            let tier = tiers[tierIndex]
+            for line in rotated {
+                do {
+                    let data = try await fetchPlayData(
+                        headers: headers, playURL: playURL,
+                        form: "\(signed)&cdn=\(line.cdn)&rate=\(tier.rate)")
+                    let result = try stream(
+                        from: data, qualityName: tier.name, lineName: line.name)
+                    await MainActor.run {
+                        LiveQualityCenter.shared.publish(
+                            roomId: rid, options: options, selectedId: tier.rate)
+                    }
+                    return result
+                } catch {
+                    lastError = error
+                }
             }
         }
         if let lastError { throw lastError }

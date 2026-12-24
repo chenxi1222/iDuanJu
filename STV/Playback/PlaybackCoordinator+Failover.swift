@@ -1135,6 +1135,19 @@ extension PlaybackCoordinator {
     /// Read-ahead for a streamed 红果 episode (a 1080p episode is roughly 5–40 MB).
     static let cencBudget = 64 * 1_048_576
 
+    /// Re-resolve the current episode in place (live quality switch:
+    /// the resolver reads the new tier preference on the fresh resolve).
+    func reopenCurrentStream() {
+        guard let i = current else { return }
+        attempts[i] = nil
+        if queuedNextIndex == i { clearQueuedNextItem() }
+        if let tok = prefetchTokens.removeValue(forKey: i) { LocalHLSProxy.shared.release(tok) }
+        tasks.removeValue(forKey: i)?.cancel()
+        prepared[i] = nil
+        errors[i] = nil
+        activate(i)
+    }
+
     func choose(_ s: HGStream, for i: Int, automatic: Bool = false) {
         guard chosen[i] != s else { return }
         if !automatic { attempts[i] = nil }
