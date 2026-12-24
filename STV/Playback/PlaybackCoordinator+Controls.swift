@@ -317,7 +317,7 @@ extension PlaybackCoordinator {
             } else {
                 liveStallSeconds = max(0, liveStallSeconds - 0.125)
             }
-            if liveStallSeconds >= 6,
+            if liveStallSeconds >= 3,
                Date().timeIntervalSince(lastLiveStallSwitchAt) > 25 {
                 liveStallSeconds = 0
                 lastLiveStallSwitchAt = Date()
