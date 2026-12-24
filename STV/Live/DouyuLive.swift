@@ -242,11 +242,13 @@ enum DouyuLive {
         var lines: [(cdn: String, name: String)] = liveArray(menu["cdnsWithName"])
             .map { (cdn: liveStr($0["cdn"]), name: liveStr($0["name"])) }
             .filter { !$0.cdn.isEmpty }
-        lines.sort { a, b in
-            if a.cdn.hasPrefix("scdn"), !b.cdn.hasPrefix("scdn") { return false }
-            if !a.cdn.hasPrefix("scdn"), b.cdn.hasPrefix("scdn") { return true }
-            return false
+        // ws 线路真机反复缓冲/卡画面，排到 hw/hs 之后（scdn 仍最后）。
+        func lineRank(_ cdn: String) -> Int {
+            if cdn.hasPrefix("scdn") { return 2 }
+            if cdn.hasPrefix("ws") { return 1 }
+            return 0
         }
+        lines.sort { lineRank($0.cdn) < lineRank($1.cdn) }
         if lines.isEmpty { lines = [(cdn: "", name: "")] }
 
         // 画质档：multirates 全部保留供手动切换，按 rate 去重。

@@ -306,6 +306,26 @@ extension PlaybackCoordinator {
             blackScreenSeconds = 0
             surfaceRecoveryAttempted = false
         }
+        // Live stall watchdog （借鉴 py 中转的卡顿换线）: a live
+        // stream that keeps buffering without ever erroring
+        // （斗鱼 ws 线路） re-resolves onto the next CDN line.
+        // ~6 s of waiting inside a short window triggers it,
+        // at most once per 25 s so lines get a fair trial.
+        if isLive, hasFirstFrame, wantsPlayback, !backgrounded, !pipActive {
+            if waiting {
+                liveStallSeconds += 0.25
+            } else {
+                liveStallSeconds = max(0, liveStallSeconds - 0.125)
+            }
+            if liveStallSeconds >= 6,
+               Date().timeIntervalSince(lastLiveStallSwitchAt) > 25 {
+                liveStallSeconds = 0
+                lastLiveStallSwitchAt = Date()
+                notice = "直播缓冲，已自动切换线路"
+                reopenCurrentStream()
+                return
+            }
+        }
         // a minute without trouble earns a fresh failure budget
         if hasFirstFrame, !stopped, !waiting { steady += 0.25 }
         if steady >= 60, let i = readyIndex, attempts[i] != nil { attempts[i] = nil }

@@ -249,6 +249,11 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
     /// Consecutive seconds where audio/clock kept advancing while the inline video surface reported unhealthy (black screen).
     var blackScreenSeconds = 0.0
     var surfaceRecoveryAttempted = false
+    /// Live stall watchdog: accumulated waiting seconds and the
+    /// last automatic line switch, so a buffering live stream
+    /// re-resolves onto the next CDN line instead of spinning.
+    var liveStallSeconds = 0.0
+    var lastLiveStallSwitchAt = Date.distantPast
     /// Where a file stopped long before its end.
     var earlyEnd: (index: Int, at: Double)?
     var nextPrepared = false

@@ -868,7 +868,7 @@ final class MPVMetalView: UIView {
         _ = mpv_set_property_string(handle, "cache-pause-initial",
                                     Self.liveBuffering && !liveFLV ? "yes" : "no")
         _ = mpv_set_property_string(handle, "cache-pause-wait",
-                                    Self.liveBuffering ? "2" : "3")
+                                    liveFLV ? "5" : Self.liveBuffering ? "2" : "3")
         // Live FLV must not reconnect inside the demuxer: lavf splices
         // the fresh stream (mid-GOP, jumped timestamps) into the old
         // one, which shows as 花屏 + half frame rate until the next
