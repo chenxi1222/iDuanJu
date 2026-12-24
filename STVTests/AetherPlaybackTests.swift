@@ -15,6 +15,29 @@ final class MPVPlaybackTests: XCTestCase {
         return (e.currentTime, e.routeLabel)
     }
 
+    func testLiveFLVURLDetectionForDouyuCDNVariants() throws {
+        let urls = [
+            "https://hls-douyucdn.example/live/room123?wsSecret=abc",
+            "https://stream.douyucdn2.cn/live/room123.flv?token=abc",
+            "rtmp://live.example.com/live/room123",
+            "https://cdn.example.com/live/room123.flv?token=abc"
+        ]
+        for value in urls {
+            XCTAssertTrue(MPVPlayerEngine.isLiveFLVURL(try XCTUnwrap(URL(string: value))), value)
+        }
+    }
+
+    func testLiveFLVURLDetectionDoesNotMisclassifyHLSOrMP4() throws {
+        let urls = [
+            "https://stream.douyucdn2.cn/live/room123.m3u8?token=abc",
+            "https://cdn.example.com/video/episode.mp4",
+            "https://cdn.example.com/live/room123.mpd"
+        ]
+        for value in urls {
+            XCTAssertFalse(MPVPlayerEngine.isLiveFLVURL(try XCTUnwrap(URL(string: value))), value)
+        }
+    }
+
     /// Local file (红果 episodes after CENC decryption land here).
     func testFixtureFilePlays() async throws {
         let data = try TDLibStreamTests.fixture("player_landscape.mp4")

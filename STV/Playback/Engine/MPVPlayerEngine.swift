@@ -796,6 +796,21 @@ final class MPVMetalView: UIView {
             .map { "\($0.key): \($0.value)".replacingOccurrences(of: ",", with: "\\,") }.joined(separator: ",")
     }
 
+    /// Douyu returns its media URL by joining rtmp_url + rtmp_live. Depending on the
+    /// CDN/line, the resulting HTTP-FLV URL may not end in ".flv" (or may carry
+    /// query parameters); checking only URL.pathExtension silently skipped the
+    /// FLV-safe decoder/cache settings for those streams.
+    static func isLiveFLVURL(_ url: URL) -> Bool {
+        let scheme = url.scheme?.lowercased() ?? ""
+        let host = url.host?.lowercased() ?? ""
+        let ext = url.pathExtension.lowercased()
+        let isDouyuHost = host == "douyu.com"
+            || host.hasSuffix(".douyu.com")
+            || host.contains("douyucdn")
+        let explicitlyNonFLV = ["m3u8", "mp4", "mpd", "mov", "m4v"].contains(ext)
+        return ext == "flv" || scheme == "rtmp" || (isDouyuHost && !explicitlyNonFLV)
+    }
+
     func load(_ src: PlaybackCoordinator.Source, stream: HGStream?, start: Double?, title: String) async throws {
         guard let handle = mpv else { throw Failure.initFailed }
         guard case .url(let u, let rawHeaders, _) = Self.input(for: src) else { throw Failure.unsupported }
@@ -857,8 +872,7 @@ final class MPVMetalView: UIView {
         // media-kit way: no initial cache pause, no seekable
         // cache, no frame dropping, software decode (720p/1080p
         // live is cheap on current iPhones).
-        let liveFLV = Self.liveBuffering
-            && u.pathExtension.lowercased() == "flv"
+        let liveFLV = Self.liveBuffering && Self.isLiveFLVURL(u)
         _ = mpv_set_property_string(handle, "hwdec",
                                     liveFLV ? "no" : "videotoolbox")
         _ = mpv_set_property_string(handle, "framedrop",
@@ -868,7 +882,7 @@ final class MPVMetalView: UIView {
         _ = mpv_set_property_string(handle, "cache-pause-initial",
                                     Self.liveBuffering && !liveFLV ? "yes" : "no")
         _ = mpv_set_property_string(handle, "cache-pause-wait",
-                                    liveFLV ? "5" : Self.liveBuffering ? "2" : "3")
+                                    Self.liveBuffering ? "2" : "3")
         // Live FLV must not reconnect inside the demuxer: lavf splices
         // the fresh stream (mid-GOP, jumped timestamps) into the old
         // one, which shows as 花屏 + half frame rate until the next
