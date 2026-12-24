@@ -186,21 +186,27 @@ enum HuyaLive {
         let streamInfo = liveDict(liveDict(roomInfo["tLiveInfo"])["tLiveStreamInfo"])
         let lines = liveArray(liveDict(streamInfo["vStreamInfo"])["value"])
 
-        // 清晰度档位：iBitRate == 0 是原画（实测蓝光50M，码率过大
-        // 真机长时间不出首帧被看门狗判失败）。封顶 8000，取不超
-        // 封顶的最高档；只有原画一档时才用原画。
+        // 清晰度档位：iBitRate == 0 是原画（蓝光20M/30M）。此前封顶
+        // 8000（蓝光8M）真机能播但卡：8Mbps 对移动网络/代理出口
+        // 余量太小，突发后易断续。封顶降到 4000（蓝光4M，仍是
+        // 1080p 档），取不超封顶的最高档；再记一档更低的作末位
+        // 兜底候选，自动/手动换线轮换到它时以流畅优先。
+        // 只有原画一档时才用原画。
         var qualityName = "原画"
         var bitRate: Int64 = 0
-        var bestKey: Int64 = -1
-        for item in liveArray(liveDict(streamInfo["vBitRateInfo"])["value"]) {
-            let rate = liveInt(item["iBitRate"])
-            let key = rate == 0 ? Int64.max : rate
-            if rate != 0, rate <= 8000, key > bestKey {
-                bestKey = key
-                bitRate = rate
-                let name = liveStr(item["sDisplayName"])
-                qualityName = name.isEmpty ? "\(rate)" : name
-            }
+        var lowerName = ""
+        var lowerBitRate: Int64 = 0
+        let tiers = liveArray(liveDict(streamInfo["vBitRateInfo"])["value"])
+            .map { (rate: liveInt($0["iBitRate"]), name: liveStr($0["sDisplayName"])) }
+            .filter { $0.rate != 0 && $0.rate <= 4000 }
+            .sorted { $0.rate > $1.rate }
+        if let top = tiers.first {
+            bitRate = top.rate
+            qualityName = top.name.isEmpty ? "\(top.rate)" : top.name
+        }
+        if let lower = tiers.dropFirst().first {
+            lowerBitRate = lower.rate
+            lowerName = lower.name.isEmpty ? "\(lower.rate)" : lower.name
         }
 
         // 多线路候选（2026-12-24 真机仍 MPV -13，用户要求直接用
@@ -221,11 +227,21 @@ enum HuyaLive {
                 (liveStr(line["sCdnType"]).uppercased(), $0)
             }
         }
-        let probeOK = await probeFLVHeads(pageFLV.map(\.url), headers: mobileHeaders)
-        for (index, item) in pageFLV.enumerated() where probeOK.contains(index) {
+        // 探速选线：并发读每条线前 128KB 计时，按实际吞吐排序，
+        // 最快的排第一（此前只探 3 字节、固定 TX 优先，TX 慢时
+        // 整场卡顿且无从感知）。同速时保持 TX/HS/AL 原顺序。
+        let probeScores = await probeFLVSpeeds(pageFLV.map(\.url), headers: mobileHeaders)
+        let rankedPageFLV = pageFLV.enumerated()
+            .filter { probeScores[$0.offset] != nil }
+            .sorted {
+                let a = probeScores[$0.offset] ?? 0
+                let b = probeScores[$1.offset] ?? 0
+                return a != b ? a > b : $0.offset < $1.offset
+            }
+        for entry in rankedPageFLV {
             candidates.append(LivePlayStream(
-                url: item.url, headers: mobileHeaders,
-                qualityName: "\(qualityName) · \(item.cdn) FLV"))
+                url: entry.element.url, headers: mobileHeaders,
+                qualityName: "\(qualityName) · \(entry.element.cdn) FLV"))
         }
         if presenterUid > 0 {
             for line in ordered where !liveStr(line["sFlvUrl"]).isEmpty {
@@ -245,6 +261,18 @@ enum HuyaLive {
             candidates.append(LivePlayStream(
                 url: playURL, headers: mobileHeaders,
                 qualityName: "\(qualityName) · \(cdn) HLS"))
+        }
+        // 末位兜底：更低一档码率的最快线（页内地址）。前面几条
+        // 都卡/失败轮换到这里时，宁可降画质也要流畅。
+        if lowerBitRate > 0, let fastest = rankedPageFLV.first {
+            let line = ordered.first {
+                liveStr($0["sCdnType"]).uppercased() == fastest.element.cdn
+            }
+            if let line, let lowURL = pageFlvURL(line: line, bitRate: lowerBitRate) {
+                candidates.append(LivePlayStream(
+                    url: lowURL, headers: mobileHeaders,
+                    qualityName: "\(lowerName) · \(fastest.element.cdn) FLV"))
+            }
         }
         if !candidates.isEmpty {
             let index = nextCandidateIndex(roomId: roomId, count: candidates.count)
@@ -317,33 +345,36 @@ enum HuyaLive {
         return URL(string: urlString)
     }
 
-    /// 并发探各线 FLV 头（只读前 3 字节即断开），返回能拉到的下标。
+    /// 并发探各线 FLV 吞吐：读前 128KB（或 2.5 秒超时）计时，
+    /// 返回下标 -> 字节/秒；拉不到或头不是 FLV 的线不入选。
     /// 探测头与播放头一致，避免探通了播放却被 CDN 按 UA 拒绝。
-    private static func probeFLVHeads(_ urls: [URL], headers: [String: String]) async -> Set<Int> {
-        await withTaskGroup(of: (Int, Bool).self) { group in
+    private static func probeFLVSpeeds(_ urls: [URL], headers: [String: String]) async -> [Int: Double] {
+        await withTaskGroup(of: (Int, Double?).self) { group in
             for (index, url) in urls.enumerated() {
-                group.addTask { (index, await probeFLVHead(url, headers: headers)) }
+                group.addTask { (index, await probeFLVSpeed(url, headers: headers)) }
             }
-            var ok = Set<Int>()
-            for await (index, passed) in group where passed { ok.insert(index) }
-            return ok
+            var scores: [Int: Double] = [:]
+            for await (index, score) in group {
+                if let score { scores[index] = score }
+            }
+            return scores
         }
     }
 
-    private static func probeFLVHead(_ url: URL, headers: [String: String]) async -> Bool {
+    private static func probeFLVSpeed(_ url: URL, headers: [String: String]) async -> Double? {
         var req = URLRequest(url: url)
-        req.timeoutInterval = 8
+        req.timeoutInterval = 2.5
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-        guard let (bytes, response) = try? await URLSession.shared.bytes(for: req),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
-        var head: [UInt8] = []
-        do {
-            for try await byte in bytes {
-                head.append(byte)
-                if head.count >= 3 { break }
-            }
-        } catch { return false }
-        return head == [0x46, 0x4C, 0x56] // "FLV"
+        let delegate = FLVProbeDelegate(targetBytes: 128 * 1024)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 2.5
+        config.timeoutIntervalForResource = 2.5
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        return await withCheckedContinuation { continuation in
+            delegate.continuation = continuation
+            session.dataTask(with: req).resume()
+        }
     }
 
     /// 上游 buildAntiCode 原样移植：fm 解码取 `_` 前段作 secretPrefix，
@@ -707,5 +738,69 @@ private enum Tars {
                   case .int(let count) = value, count >= 0 else { return nil }
             return Int(count)
         }
+    }
+}
+
+/// FLV 探速代理：累积到目标字节数或请求结束/失败即回调吞吐
+/// （字节/秒），首 3 字节不是 "FLV" 或 HTTP 非 200 判失败。
+/// 回调只触发一次，之后取消任务释放连接。
+private final class FLVProbeDelegate: NSObject, URLSessionDataDelegate {
+    var continuation: CheckedContinuation<Double?, Never>?
+    private let targetBytes: Int
+    private let started = Date()
+    private var received = 0
+    private var head: [UInt8] = []
+    private var finished = false
+    private let lock = NSLock()
+
+    init(targetBytes: Int) { self.targetBytes = targetBytes }
+
+    private func finish(_ score: Double?, task: URLSessionTask?) {
+        lock.lock()
+        let first = !finished
+        finished = true
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        guard first else { return }
+        task?.cancel()
+        continuation?.resume(returning: score)
+    }
+
+    private func score() -> Double? {
+        guard head == [0x46, 0x4C, 0x56], received > 0 else { return nil }
+        let elapsed = max(Date().timeIntervalSince(started), 0.001)
+        return Double(received) / elapsed
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if (response as? HTTPURLResponse)?.statusCode == 200 {
+            completionHandler(.allow)
+        } else {
+            completionHandler(.cancel)
+            finish(nil, task: dataTask)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if head.count < 3 {
+            head.append(contentsOf: data.prefix(3 - head.count))
+            if head.count == 3, head != [0x46, 0x4C, 0x56] {
+                finish(nil, task: dataTask)
+                return
+            }
+        }
+        received += data.count
+        if received >= targetBytes {
+            finish(score(), task: dataTask)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        // 读满目标时已在 didReceive 回调；这里处理提前结束/超时：
+        // 已收到数据且头正确时按已收字节计分，慢线自然排后面。
+        finish(error == nil || received > 0 ? score() : nil, task: nil)
     }
 }

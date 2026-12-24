@@ -9,14 +9,14 @@ import CryptoKit
 /// (signed play URLs expire in minutes, so they are resolved on tap).
 
 enum LivePlatformKind: String, CaseIterable, Identifiable {
-    case douyu, huya, kuaishou, douyin
+    case douyu, huya, kuaishou, bilibili
     var id: String { rawValue }
     var title: String {
         switch self {
         case .douyu: return "斗鱼"
         case .huya: return "虎牙"
         case .kuaishou: return "快手"
-        case .douyin: return "抖音"
+        case .bilibili: return "哔哩哔哩"
         }
     }
 }
@@ -36,9 +36,9 @@ struct LiveRoomItem: Identifiable, Hashable {
     var id: String { "\(platform.rawValue)|\(roomId)" }
 }
 
-/// 三级分类中的三级项：一级是平台（斗鱼/虎牙/快手/抖音 tab），
+/// 三级分类中的三级项：一级是平台（斗鱼/虎牙/快手/哔哩哔哩 tab），
 /// 二级是 parentName（如娱乐），三级是本项（如户外）。
-/// parentId 是二级分类的平台 id，斗鱼/抖音可用它拉二级「全部」房间；
+/// parentId 是二级分类的平台 id，斗鱼/哔哩哔哩可用它拉二级「全部」房间；
 /// 虎牙/快手接口没有二级聚合，只用于归组。
 struct LiveCategoryItem: Identifiable, Hashable {
     /// Opaque per-platform id (douyu "2_<cate2Id>", huya gid).

@@ -98,10 +98,10 @@ struct LivePlatformView: View {
         return categories.filter { $0.parentName == selectedParent }
     }
 
-    /// 斗鱼/抖音接口能直接拉二级全部房间；虎牙/快手没有二级聚合，
+    /// 斗鱼/哔哩哔哩接口能直接拉二级全部房间；虎牙/快手没有二级聚合，
     /// 选二级时自动落到它的第一个三级，不展示「全部」。
     private var parentAllCategory: LiveCategoryItem? {
-        guard platform == .douyu || platform == .douyin,
+        guard platform == .douyu || platform == .bilibili,
               let first = childCategories.first, !first.parentId.isEmpty
         else { return nil }
         return LiveCategoryItem(id: first.parentId, name: "全部",
@@ -157,7 +157,7 @@ struct LivePlatformView: View {
     private func selectParent(_ parent: String) {
         selectedParent = parent
         activeSearch = ""
-        // 先落「全部」（斗鱼/抖音）或第一个三级（虎牙/快手），
+        // 先落「全部」（斗鱼/哔哩哔哩）或第一个三级（虎牙/快手），
         // 房间列表随二级切换，不停留在上一个二级的结果上。
         selectedCategory = parentAllCategory ?? childCategories.first
         Task { await reload() }
@@ -233,14 +233,14 @@ struct LivePlatformView: View {
             case .douyu: return try await DouyuLive.search(activeSearch, page: page)
             case .huya: return try await HuyaLive.search(activeSearch, page: page)
             case .kuaishou: return try await KuaishouLive.search(activeSearch, page: page)
-            case .douyin: return try await DouyinLive.search(activeSearch, page: page)
+            case .bilibili: return try await BilibiliLive.search(activeSearch, page: page)
             }
         }
         switch platform {
         case .douyu: return try await DouyuLive.rooms(category: selectedCategory, page: page)
         case .huya: return try await HuyaLive.rooms(category: selectedCategory, page: page)
         case .kuaishou: return try await KuaishouLive.rooms(category: selectedCategory, page: page)
-        case .douyin: return try await DouyinLive.rooms(category: selectedCategory, page: page)
+        case .bilibili: return try await BilibiliLive.rooms(category: selectedCategory, page: page)
         }
     }
 
@@ -250,7 +250,7 @@ struct LivePlatformView: View {
             case .douyu: categories = try await DouyuLive.categories()
             case .huya: categories = try await HuyaLive.categories()
             case .kuaishou: categories = try await KuaishouLive.categories()
-            case .douyin: categories = try await DouyinLive.categories()
+            case .bilibili: categories = try await BilibiliLive.categories()
             }
         } catch {
             // Categories are an enhancement; 推荐 still works without them.
@@ -329,7 +329,7 @@ private struct LivePlatformPlayerView: View {
             case .douyu: stream = try await DouyuLive.playStream(roomId: list[i].roomId)
             case .huya: stream = try await HuyaLive.playStream(roomId: list[i].roomId)
             case .kuaishou: stream = try await KuaishouLive.playStream(roomId: list[i].roomId)
-            case .douyin: stream = try await DouyinLive.playStream(roomId: list[i].roomId)
+            case .bilibili: stream = try await BilibiliLive.playStream(roomId: list[i].roomId)
             }
             // 走本地 HLS/FLV 代理：防盗链头（UA/Referer）由代理带给
             // 播放列表与每个分片，AVURLAssetHTTPHeaderFieldsKey 只保证
