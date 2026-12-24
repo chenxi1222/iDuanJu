@@ -184,10 +184,34 @@ enum DouyuLive {
 
     // MARK: - 播放
 
-    /// 取最高画质档的 HTTP-FLV 流。多线路候选轮换（与虎牙一致）：
-    /// cdnsWithName 全部线路（scdn 排最后）逐条取流成候选，同一房间
-    /// 连续解析（自动失败重解析 / 手动点重试）取下一条，间隔超过
-    /// 10 分钟从第一条重新开始。自动切线由播放器 Failover 触发重解析。
+    /// 播放头：Referer + identity（py 同款，避免 FLV 被压缩/限速）。
+    private static func mediaHeaders() -> [String: String] {
+        [
+            "User-Agent": userAgent,
+            "Referer": "https://www.douyu.com/",
+            "Accept-Encoding": "identity",
+        ]
+    }
+
+    private struct Tier {
+        let rate: String
+        let name: String
+        let bit: Int64
+    }
+
+    /// 取流优化（对照 py 与 2026-12-24 实测）：
+    /// - 只签名+请求一次：旧版先以 fa=0/iar=1 请求菜单（返回的流
+    ///   被降到 900K），再对 cdnsWithName 每条线路并发重新签名取流；
+    ///   实测 cdn 参数被服务端忽略、selected_cdn 恒为权重最高线路，
+    ///   多线候选其实是同线重复，白白多发请求还易触发风控。
+    /// - 改为 plain 参数 rate=0 一次请求同时拿菜单与播放地址，
+    ///   画质封顶蓝光 4M（原画常 6~20M 是卡顿主因）；没有
+    ///   2M~4M 档时才用原画。返回档与目标档一致时直接用该地址，
+    ///   不一致才补一次请求。
+    /// - py 的 _prepare_route 先验证 FLV 真有数据才接受：这里顺序
+    ///   探 96KB（地址可复用，探后同一地址播放），探不通自动降一档
+    ///   再探；连续重解析（Failover/手动重试）从下一档开始轮换，
+    ///   降画质换流畅，而不是换一条并不存在的线路。
     static func playStream(roomId: String) async throws -> LivePlayStream {
         let rid = roomId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rid.isEmpty else { throw LivePlatformError("斗鱼房间号无效") }
@@ -195,109 +219,98 @@ enum DouyuLive {
         let headers = roomHeaders(roomId: rid, did: did)
         let playURL = "https://www.douyu.com/lapi/live/getH5Play/\(LiveHTTP.enc(rid))"
 
-        // 第一步：签名后请求一次，拿到可用线路与画质档位。
-        let signed = try await sign(roomId: rid, did: did)
-        let info = try await LiveHTTP.postForm(
-            url: playURL,
-            headers: headers,
-            form: "\(signed)&cdn=&rate=-1&ver=Douyu_223061205&iar=1&ive=1&hevc=0&fa=0"
-        )
-        try checkError(info, fallback: "斗鱼取流失败，房间可能未开播")
-        let data = liveDict(info["data"])
+        let first = try await fetchPlayData(
+            roomId: rid, did: did, headers: headers, playURL: playURL, rate: "0")
+        let tiers = liveArray(first["multirates"])
+            .map {
+                Tier(rate: liveStr($0["rate"]),
+                     name: liveStr($0["name"]),
+                     bit: liveInt($0["bit"]))
+            }
+            .filter { !$0.rate.isEmpty }
+            .sorted { $0.bit > $1.bit }
 
-        // 线路：scdn 开头的排最后（原版经验，稳定性较差）；按 cdn
-        // 代码去重，保留显示名拼进画质名方便手动切换时辨认。
-        let cdnItems = liveArray(data["cdnsWithName"])
-        let normalCdns = cdnItems.filter {
-            !liveStr($0["cdn"]).lowercased().hasPrefix("scdn")
-        }
-        let scdnCdns = cdnItems.filter {
-            liveStr($0["cdn"]).lowercased().hasPrefix("scdn")
-        }
-        var seenCdns = Set<String>()
-        var cdns: [(code: String, name: String)] = []
-        for item in normalCdns + scdnCdns {
-            let code = liveStr(item["cdn"])
-            guard !code.isEmpty, seenCdns.insert(code).inserted else { continue }
+        // 线路名只用于显示：取服务端实际选中的线路。
+        var lineName = liveStr(first["selected_cdn"])
+        for item in liveArray(first["cdnsWithName"])
+        where liveStr(item["cdn"]) == lineName {
             let name = liveStr(item["name"])
-            cdns.append((code, name.isEmpty ? code : name))
+            if !name.isEmpty { lineName = name }
         }
-        if cdns.isEmpty { cdns = [("", "默认线路")] }
 
-        // 画质：按 bit 降序取最高档；没有档位信息时 rate=-1 即最高画质。
-        let rates = liveArray(data["multirates"])
-            .sorted { liveInt($0["bit"]) > liveInt($1["bit"]) }
-        let rate: String
-        let qualityName: String
-        if let best = rates.first {
-            let bestRate = liveStr(best["rate"])
-            rate = bestRate.isEmpty ? "-1" : bestRate
-            let bestName = liveStr(best["name"])
-            qualityName = bestName.isEmpty ? "最高画质" : bestName
+        // 目标档：2M~4M 里最高档；没有则原画（最高档）；再没有
+        // 取不超 4M 的最高档；菜单为空时直接用首次返回的流。
+        let desired: Tier?
+        if let capped = tiers.first(where: { $0.bit >= 2000 && $0.bit <= 4000 }) {
+            desired = capped
+        } else if let top = tiers.first, top.bit > 4000 {
+            desired = top
         } else {
-            rate = "-1"
-            qualityName = "最高画质"
+            desired = tiers.first
+        }
+        guard let desired else {
+            return try stream(from: first, qualityName: "最高画质", lineName: lineName)
         }
 
-        // 第二步：全部线路并发取流成候选（签名约 10 分钟失效，
-        // 每条取流前重新签名），按线路顺序轮换返回一条。
-        let fetched = await withTaskGroup(
-            of: (Int, LivePlayStream?, String?).self
-        ) { group in
-            for (index, cdn) in cdns.enumerated() {
-                group.addTask {
-                    do {
-                        let stream = try await fetchStream(
-                            roomId: rid, did: did, headers: headers,
-                            playURL: playURL, cdn: cdn, rate: rate,
-                            qualityName: qualityName
-                        )
-                        return (index, stream, nil)
-                    } catch {
-                        return (index, nil, error.localizedDescription)
-                    }
-                }
-            }
-            var results: [(Int, LivePlayStream?, String?)] = []
-            for await result in group { results.append(result) }
-            return results.sorted { $0.0 < $1.0 }
-        }
-        var candidates: [LivePlayStream] = []
-        var seenURLs = Set<String>()
+        // 候选档顺序：目标档 -> 更低档（降序）；连续重解析轮换起点。
+        var ordered: [Tier] = [desired]
+        ordered.append(contentsOf: tiers.filter { $0.bit < desired.bit })
+        let start = nextCandidateIndex(roomId: rid, count: ordered.count)
+        let rotated = Array(ordered[start...]) + Array(ordered[..<start])
+
+        var firstFetched: LivePlayStream?
         var lastError: Error?
-        for (_, stream, errorMessage) in fetched {
-            if let stream {
-                if seenURLs.insert(stream.url.absoluteString).inserted {
-                    candidates.append(stream)
+        for tier in rotated {
+            do {
+                let stream: LivePlayStream
+                if tier.rate == liveStr(first["rate"]) {
+                    stream = try self.stream(
+                        from: first,
+                        qualityName: tier.name.isEmpty ? "最高画质" : tier.name,
+                        lineName: lineName)
+                } else {
+                    let data = try await fetchPlayData(
+                        roomId: rid, did: did, headers: headers,
+                        playURL: playURL, rate: tier.rate)
+                    stream = try self.stream(
+                        from: data,
+                        qualityName: tier.name.isEmpty ? "最高画质" : tier.name,
+                        lineName: lineName)
                 }
-            } else if let errorMessage {
-                lastError = LivePlatformError(errorMessage)
+                if firstFetched == nil { firstFetched = stream }
+                if await probeFLV(stream.url) {
+                    return stream
+                }
+            } catch {
+                lastError = error
             }
         }
-        if !candidates.isEmpty {
-            let index = nextCandidateIndex(roomId: rid, count: candidates.count)
-            return candidates[index]
-        }
-        if let lastError {
-            throw lastError
-        }
-        throw LivePlatformError("斗鱼取流失败，所有线路均不可用")
+        // 全部探不通时仍交回首个地址，让播放器 Failover 再轮换，
+        // 好过直接报错（探速也可能被瞬时网络抖动误判）。
+        if let firstFetched { return firstFetched }
+        if let lastError { throw lastError }
+        throw LivePlatformError("斗鱼取流失败，房间可能未开播")
     }
 
-    /// 单条线路取流：重新签名后按 cdn 代码请求播放地址。
-    private static func fetchStream(
+    /// 签名后 plain 参数取流（不带 ver/iar/ive/hevc/fa：
+    /// 实测 fa=0+iar=1 会把流降到 900K，fa=1 的流推送明显更慢）。
+    private static func fetchPlayData(
         roomId: String, did: String, headers: [String: String],
-        playURL: String, cdn: (code: String, name: String),
-        rate: String, qualityName: String
-    ) async throws -> LivePlayStream {
-        let freshSigned = try await sign(roomId: roomId, did: did)
+        playURL: String, rate: String
+    ) async throws -> [String: Any] {
+        let signed = try await sign(roomId: roomId, did: did)
         let json = try await LiveHTTP.postForm(
             url: playURL,
             headers: headers,
-            form: "\(freshSigned)&cdn=\(cdn.code)&rate=\(rate)"
+            form: "\(signed)&cdn=&rate=\(rate)"
         )
         try checkError(json, fallback: "斗鱼取流失败，房间可能未开播")
-        let playData = liveDict(json["data"])
+        return liveDict(json["data"])
+    }
+
+    private static func stream(
+        from playData: [String: Any], qualityName: String, lineName: String
+    ) throws -> LivePlayStream {
         let base = liveStr(playData["rtmp_url"])
         let path = htmlUnescape(liveStr(playData["rtmp_live"]))
         guard !base.isEmpty, !path.isEmpty else {
@@ -313,9 +326,28 @@ enum DouyuLive {
         }
         return LivePlayStream(
             url: url,
-            headers: baseHeaders(),
-            qualityName: "\(qualityName) · \(cdn.name)"
+            headers: mediaHeaders(),
+            qualityName: lineName.isEmpty ? qualityName : "\(qualityName) · \(lineName)"
         )
+    }
+
+    /// 顺序探 FLV 是否真有数据（py _prepare_route 的等价验证）：
+    /// 读满 96KB 且头为 FLV 判通，单档最长 3 秒；地址可复用，
+    /// 探通后同一地址交给播放器，不再重新签名。
+    private static func probeFLV(_ url: URL) async -> Bool {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 3
+        for (k, v) in mediaHeaders() { req.setValue(v, forHTTPHeaderField: k) }
+        let delegate = DouyuFLVProbeDelegate(targetBytes: 96 * 1024)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 3
+        config.timeoutIntervalForResource = 3
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        return await withCheckedContinuation { continuation in
+            delegate.continuation = continuation
+            session.dataTask(with: req).resume()
+        }
     }
 
     /// 同一房间连续解析时轮换候选线路（自动切线/手动重试）；
@@ -412,5 +444,59 @@ enum DouyuLive {
         result = result.replacingOccurrences(of: "&apos;", with: "'")
         result = result.replacingOccurrences(of: "&amp;", with: "&")
         return result
+    }
+}
+
+/// FLV 探活代理：累积到目标字节数判通，首 3 字节不是 "FLV"
+/// 或 HTTP 非 200 判失败；回调只触发一次，之后取消任务。
+private final class DouyuFLVProbeDelegate: NSObject, URLSessionDataDelegate {
+    var continuation: CheckedContinuation<Bool, Never>?
+    private let targetBytes: Int
+    private var received = 0
+    private var head: [UInt8] = []
+    private var finished = false
+    private let lock = NSLock()
+
+    init(targetBytes: Int) { self.targetBytes = targetBytes }
+
+    private func finish(_ ok: Bool, task: URLSessionTask?) {
+        lock.lock()
+        let first = !finished
+        finished = true
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        guard first else { return }
+        task?.cancel()
+        continuation?.resume(returning: ok)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if (response as? HTTPURLResponse)?.statusCode == 200 {
+            completionHandler(.allow)
+        } else {
+            completionHandler(.cancel)
+            finish(false, task: dataTask)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if head.count < 3 {
+            head.append(contentsOf: data.prefix(3 - head.count))
+            if head.count == 3, head != [0x46, 0x4C, 0x56] {
+                finish(false, task: dataTask)
+                return
+            }
+        }
+        received += data.count
+        if received >= targetBytes {
+            finish(head == [0x46, 0x4C, 0x56], task: dataTask)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        finish(false, task: nil)
     }
 }
