@@ -1,8 +1,8 @@
 import Foundation
 import Compression
 
-/// XMLTV programme guide for 电视直播. Default is the 央视频
-/// playlist's own x-tvg-url.
+/// XMLTV programme guide for 电视直播 (GNTV carries no x-tvg-url,
+/// so a generic guide is the default).
 struct LiveProgramme: Hashable {
     let start: Date
     let stop: Date
@@ -25,7 +25,7 @@ enum LiveEPG {
 
     static func fetch(_ urlString: String) async -> [String: [LiveProgramme]] {
         var raw = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Stored defaults from removed sources map to the 央视频 guide.
+        // Stored defaults from removed sources map to the default guide.
         if raw.isEmpty || raw.contains("yang-1989") || raw.contains("epg.aptv.app")
             || raw.contains("epg.112114.xyz") || raw.contains("epg.51zmt.top") {
             raw = defaultURL

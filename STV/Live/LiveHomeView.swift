@@ -2,7 +2,7 @@ import SwiftUI
 import BackgroundTasks
 
 /// One playable channel parsed from an extended-M3U playlist.
-/// `url`/`headers` are the channel's only line (央视频 playlist).
+/// `url`/`headers` are the channel's only line (GNTV playlist).
 struct LiveChannel: Identifiable, Hashable {
     let index: Int
     let name: String
@@ -21,19 +21,18 @@ struct LiveChannel: Identifiable, Hashable {
 /// actually open and silently drops the rest: non-https, non-443 ports,
 /// credentials in the URL, and signed/expiring query parameters.
 enum LivePlaylist {
-    /// The sole 电视直播 subscription: 央视频 (64 路央视+卫视).
-    /// Signing/playlist self-hosted on the user's domestic server
-    /// (ysp-live, 1080p) behind Cloudflare Tunnel; segment URLs in
-    /// each channel playlist point straight at the CCTV CDN, so the
-    /// phone pulls TS directly (verified not IP-bound 2026-12-24).
-    /// The former US-VPS relay source is removed.
-    static let yspURL = "https://ysp.weidc.cc.cd/all.m3u"
-    static let defaultURLs = [yspURL]
+    /// The sole 电视直播 subscription: GNTV (YueChan/Live, 160 entries:
+    /// 港台/国际/央视卫视/地方). All former subscriptions (央视频
+    /// self-hosted, yang, Pixman) are removed. Verified 2026-12-24:
+    /// 149/160 entries playable; 国际/港台 entries may need a proxy
+    /// route in Surge on a domestic connection.
+    static let gntvURL = "https://raw.githubusercontent.com/YueChan/Live/refs/heads/main/GNTV.m3u"
+    static let defaultURLs = [gntvURL]
     private static let requiredIndices = [0]
 
     private static let signedKeys: Set<String> = [
         "sign", "signature", "sig", "token", "access_token", "auth", "auth_key",
-        "authorization", "key", "api_key", "password", "pass", "secret",
+        "authorization", "api_key", "password", "pass", "secret",
         "expire", "expires", "expiry", "volcsecret", "volctime", "s_anchor",
     ]
 
@@ -62,8 +61,8 @@ enum LivePlaylist {
         raw.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "+" }
     }
 
-    /// 中间分类 (region) for a playlist group. The 央视频 groups
-    /// (央视/卫视) map to 国内; unknown groups land in 其他.
+    /// 中间分类 (region) for a playlist group. GNTV's 央视卫视/地方
+    /// map to 国内, 港台 to 港台, 国际 to 国外; unknown groups land in 其他.
     static func region(forGroup group: String) -> String {
         let g = group.lowercased()
         let hkTw = ["香港", "澳門", "澳门", "台灣", "台湾", "港台", "hongkong", "taiwan", "macau"]
@@ -240,7 +239,7 @@ enum LivePlaylist {
 
     // MARK: - 定时后台刷新订阅
     //
-    // The 央视频 playlist is a subscription: refresh it every 6 hours without
+    // The GNTV playlist is a subscription: refresh it every 6 hours without
     // the user pulling to refresh. Three triggers share `refreshIfStale()`:
     // an hourly check while the app runs (直播页), returning to foreground,
     // and a BGAppRefreshTask while the app is closed (system-scheduled, so
@@ -251,13 +250,12 @@ enum LivePlaylist {
     static let refreshInterval: TimeInterval = 6 * 60 * 60
     private static let lastRefreshKey = "stv.live.playlistLastRefresh"
 
-    /// Domestic-YSP-only cache file. The distinct name (plus legacy
-    /// cleanup below) prevents an upgraded install from resurrecting
-    /// channels cached from the removed subscriptions, including the
-    /// former US-VPS relay playlist.
+    /// GNTV-only cache file. The distinct name (plus legacy cleanup
+    /// below) prevents an upgraded install from resurrecting channels
+    /// cached from the removed subscriptions (央视频/yang/Pixman).
     private static func cacheURL(for index: Int) -> URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("live-playlist-ysp-cn-cache.m3u")
+            .appendingPathComponent("live-playlist-gntv-cache.m3u")
     }
 
     private static func removeLegacyCaches() {
@@ -265,7 +263,8 @@ enum LivePlaylist {
             for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
         for name in ["live-playlist-cache.m3u", "live-playlist-cache-2.m3u",
                      "live-playlist-cache-3.m3u", "live-playlist-cache-4.m3u",
-                     "live-playlist-ysp-cache.m3u"] {
+                     "live-playlist-ysp-cache.m3u",
+                     "live-playlist-ysp-cn-cache.m3u"] {
             try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
         }
     }
@@ -275,12 +274,10 @@ enum LivePlaylist {
         return last <= 0 || Date().timeIntervalSince1970 - last >= refreshInterval
     }
 
-    /// Parse the 央视频 subscription; groups keep their 央视频· prefix.
+    /// Parse the GNTV subscription; groups stay as published
+    /// (港台频道/国际频道/央视卫视/地方频道).
     private static func channels(from text: String, index: Int) -> [LiveChannel] {
-        parse(text, baseURL: URL(string: defaultURLs[index])).map {
-            LiveChannel(index: $0.index, name: $0.name, group: "央视频·\($0.group)",
-                        logo: $0.logo, tvgName: $0.tvgName, url: $0.url, headers: $0.headers)
-        }
+        parse(text, baseURL: URL(string: defaultURLs[index]))
     }
 
     private static func cachedChannels(for index: Int) -> [LiveChannel] {
@@ -295,7 +292,7 @@ enum LivePlaylist {
         return merged(defaultURLs.indices.map { cachedChannels(for: $0) })
     }
 
-    /// True when the 央视频 subscription has a cached copy.
+    /// True when the GNTV subscription has a cached copy.
     private static var cacheComplete: Bool {
         requiredIndices.allSatisfy { !cachedChannels(for: $0).isEmpty }
     }
@@ -307,13 +304,13 @@ enum LivePlaylist {
         try? text.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    /// Fetch + cache the 央视频 subscription now. A failed fetch falls
+    /// Fetch + cache the GNTV subscription now. A failed fetch falls
     /// back to its last good cache; nil only when nothing could be
     /// fetched and no cache exists.
     @discardableResult
     static func refreshNow() async -> [LiveChannel]? {
         removeLegacyCaches()
-        guard let text = try? await fetchText(yspURL) else { return nil }
+        guard let text = try? await fetchText(gntvURL) else { return nil }
         let channels = channels(from: text, index: 0)
         guard !channels.isEmpty else { return nil }
         saveCache(text, for: 0)
@@ -686,7 +683,7 @@ struct LiveHomeView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } header: { Text("节目单（EPG）") } footer: {
-                    Text("XMLTV 节目单，频道列表与播放器节目单页显示。默认使用央视频清单自带节目单。")
+                    Text("XMLTV 节目单，频道列表与播放器节目单页显示。")
                 }
             }
             .navigationTitle("直播设置")
