@@ -33,9 +33,14 @@ enum LivePlaylist {
     /// Note the litv segment CDN only resolves in Taiwan, so playback
     /// generally needs a 台湾/香港 proxy node; the list itself is backup.
     static let pixmanURL = "http://119.91.32.82:5000/4gtv.m3u"
-    static let defaultURLs = [defaultURL, extraURL, pixmanURL]
+    /// 央视频 (64 路央视+卫视) self-hosted on the user's US VPS
+    /// (ysp-live, 1080p) behind Cloudflare Tunnel. Optional source like
+    /// Pixman — best-effort only, never gates refresh. Verified playable
+    /// from the US datacenter IP 2026-12-24 (CCTV-1 segment ~7.9 Mbps).
+    static let yspURL = "https://ysp.weidc.cc.cd/all.m3u"
+    static let defaultURLs = [defaultURL, extraURL, pixmanURL, yspURL]
     /// Indices of the required subscriptions (yang ×2). The Pixman backup
-    /// (index 2) is best-effort only.
+    /// (index 2) and 央视频 (index 3) are best-effort only.
     private static let requiredIndices = [0, 1]
 
     private static let signedKeys: Set<String> = [
@@ -288,13 +293,18 @@ enum LivePlaylist {
         return last <= 0 || Date().timeIntervalSince1970 - last >= refreshInterval
     }
 
-    /// Parse one subscription's text; Pixman groups get a prefix so its
-    /// generic 綜合/新聞財經 chips don't mix with the yang groups.
+    /// Parse one subscription's text; Pixman/央视频 groups get a prefix so
+    /// their generic chips don't mix with the yang groups.
     private static func channels(from text: String, index: Int) -> [LiveChannel] {
         let parsed = parse(text, baseURL: URL(string: defaultURLs[index]))
-        guard index == 2 else { return parsed }
+        let prefix: String
+        switch index {
+        case 2: prefix = "Pixman·"
+        case 3: prefix = "央视频·"
+        default: return parsed
+        }
         return parsed.map {
-            LiveChannel(index: $0.index, name: $0.name, group: "Pixman·\($0.group)",
+            LiveChannel(index: $0.index, name: $0.name, group: "\(prefix)\($0.group)",
                         logo: $0.logo, tvgName: $0.tvgName, url: $0.url, headers: $0.headers)
         }
     }
@@ -333,7 +343,8 @@ enum LivePlaylist {
         async let first = try? fetchText(defaultURLs[0])
         async let second = try? fetchText(defaultURLs[1])
         async let third = try? fetchText(defaultURLs[2])
-        let texts = [await first, await second, await third]
+        async let fourth = try? fetchText(defaultURLs[3])
+        let texts = [await first, await second, await third, await fourth]
         var lists: [[LiveChannel]] = []
         var fetchedAny = false
         for (index, text) in texts.enumerated() {
