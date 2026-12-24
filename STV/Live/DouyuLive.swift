@@ -204,14 +204,16 @@ enum DouyuLive {
     ///   被降到 900K），再对 cdnsWithName 每条线路并发重新签名取流；
     ///   实测 cdn 参数被服务端忽略、selected_cdn 恒为权重最高线路，
     ///   多线候选其实是同线重复，白白多发请求还易触发风控。
-    /// - 改为 plain 参数 rate=0 一次请求同时拿菜单与播放地址，
-    ///   画质封顶蓝光 4M（原画常 6~20M 是卡顿主因）；没有
-    ///   2M~4M 档时才用原画。返回档与目标档一致时直接用该地址，
-    ///   不一致才补一次请求。
+    /// - 改为 plain 参数 rate=0 一次请求同时拿菜单与播放地址。
+    ///   画质封顶超清 2M（与虎牙一致）：蓝光 4M 实测实际均值达
+    ///   4.43Mbps、2 秒窗口峰值近 7Mbps，手机网络稍有抖动就微卡；
+    ///   原画常 6~20M。没有 2M 以内档时用最低档，绝不回落原画
+    ///   （实测有房间只有原画 8.4M + 高清 900K，旧逻辑选了原画）。
+    ///   返回档与目标档一致时直接用该地址，不一致才补一次请求。
     /// - py 的 _prepare_route 先验证 FLV 真有数据才接受：这里顺序
-    ///   探 96KB（地址可复用，探后同一地址播放），探不通自动降一档
-    ///   再探；连续重解析（Failover/手动重试）从下一档开始轮换，
-    ///   降画质换流畅，而不是换一条并不存在的线路。
+    ///   测速探流（地址可复用，探后同一地址播放），实测吞吐撑不住
+    ///   该档码率就自动降一档再探；连续重解析（Failover/手动重试）
+    ///   从下一档开始轮换，降画质换流畅，而不是换一条并不存在的线路。
     static func playStream(roomId: String) async throws -> LivePlayStream {
         let rid = roomId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rid.isEmpty else { throw LivePlatformError("斗鱼房间号无效") }
@@ -227,7 +229,7 @@ enum DouyuLive {
                      name: liveStr($0["name"]),
                      bit: liveInt($0["bit"]))
             }
-            .filter { !$0.rate.isEmpty }
+            .filter { !$0.rate.isEmpty && $0.bit > 0 }
             .sorted { $0.bit > $1.bit }
 
         // 线路名只用于显示：取服务端实际选中的线路。
@@ -238,16 +240,9 @@ enum DouyuLive {
             if !name.isEmpty { lineName = name }
         }
 
-        // 目标档：2M~4M 里最高档；没有则原画（最高档）；再没有
-        // 取不超 4M 的最高档；菜单为空时直接用首次返回的流。
-        let desired: Tier?
-        if let capped = tiers.first(where: { $0.bit >= 2000 && $0.bit <= 4000 }) {
-            desired = capped
-        } else if let top = tiers.first, top.bit > 4000 {
-            desired = top
-        } else {
-            desired = tiers.first
-        }
+        // 目标档：不超 2M 的最高档；全超 2M 时用最低档（单档
+        // 原画房间只能用它）；菜单为空时直接用首次返回的流。
+        let desired = tiers.first(where: { $0.bit <= 2000 }) ?? tiers.last
         guard let desired else {
             return try stream(from: first, qualityName: "最高画质", lineName: lineName)
         }
@@ -278,7 +273,11 @@ enum DouyuLive {
                         lineName: lineName)
                 }
                 if firstFetched == nil { firstFetched = stream }
-                if await probeFLV(stream.url) {
+                // 测速探流：吞吐撑得住该档码率（留 15% 余量）才用；
+                // 撑不住降一档。已是候选最后一档时探通即用。
+                if let mbps = await probeFLV(stream.url),
+                   mbps >= Double(tier.bit) / 1000 * 0.85
+                    || tier.rate == rotated.last?.rate {
                     return stream
                 }
             } catch {
@@ -331,22 +330,29 @@ enum DouyuLive {
         )
     }
 
-    /// 顺序探 FLV 是否真有数据（py _prepare_route 的等价验证）：
-    /// 读满 96KB 且头为 FLV 判通，单档最长 3 秒；地址可复用，
+    /// 顺序测速探 FLV（py _prepare_route 的等价验证 + 吞吐测量）：
+    /// 读满 384KB 或首字节后 2.5 秒截止，返回实测 Mbps（不含
+    /// 首字节等待，实测 TTFB 可达 1.6 秒）；头不是 FLV、非 200
+    /// 或 5 秒内连 96KB 都没收到判失败返回 nil。地址可复用，
     /// 探通后同一地址交给播放器，不再重新签名。
-    private static func probeFLV(_ url: URL) async -> Bool {
+    private static func probeFLV(_ url: URL) async -> Double? {
         var req = URLRequest(url: url)
-        req.timeoutInterval = 3
+        req.timeoutInterval = 5
         for (k, v) in mediaHeaders() { req.setValue(v, forHTTPHeaderField: k) }
-        let delegate = DouyuFLVProbeDelegate(targetBytes: 96 * 1024)
+        let delegate = DouyuFLVProbeDelegate(targetBytes: 384 * 1024)
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 3
-        config.timeoutIntervalForResource = 3
+        config.timeoutIntervalForRequest = 5
+        config.timeoutIntervalForResource = 5
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         return await withCheckedContinuation { continuation in
             delegate.continuation = continuation
-            session.dataTask(with: req).resume()
+            let task = session.dataTask(with: req)
+            delegate.task = task
+            task.resume()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) {
+                delegate.expire()
+            }
         }
     }
 
@@ -447,28 +453,49 @@ enum DouyuLive {
     }
 }
 
-/// FLV 探活代理：累积到目标字节数判通，首 3 字节不是 "FLV"
-/// 或 HTTP 非 200 判失败；回调只触发一次，之后取消任务。
+/// FLV 测速探活代理：累积到目标字节数或首字节后 2.5 秒截止，
+/// 按实测吞吐（Mbps，不含首字节等待）回调；首 3 字节不是 "FLV"
+/// 或 HTTP 非 200 判失败（nil）；回调只触发一次，之后取消任务。
 private final class DouyuFLVProbeDelegate: NSObject, URLSessionDataDelegate {
-    var continuation: CheckedContinuation<Bool, Never>?
+    var continuation: CheckedContinuation<Double?, Never>?
+    var task: URLSessionTask?
     private let targetBytes: Int
     private var received = 0
     private var head: [UInt8] = []
+    private var firstByteAt: Date?
     private var finished = false
     private let lock = NSLock()
 
     init(targetBytes: Int) { self.targetBytes = targetBytes }
 
-    private func finish(_ ok: Bool, task: URLSessionTask?) {
+    /// 当前实测吞吐；数据太少（<96KB）视为探失败。
+    private func measuredMbps() -> Double? {
+        guard head == [0x46, 0x4C, 0x56], received >= 96 * 1024,
+              let firstByteAt else { return nil }
+        let elapsed = max(Date().timeIntervalSince(firstByteAt), 0.1)
+        return Double(received) * 8 / elapsed / 1_000_000
+    }
+
+    private func finish(_ mbps: Double?) {
         lock.lock()
         let first = !finished
         finished = true
         let continuation = self.continuation
         self.continuation = nil
+        let task = self.task
         lock.unlock()
         guard first else { return }
         task?.cancel()
-        continuation?.resume(returning: ok)
+        continuation?.resume(returning: mbps)
+    }
+
+    /// 总截止：有足够数据就按当前吞吐结算（慢线会被判降档），
+    /// 否则探失败。
+    func expire() {
+        lock.lock()
+        let mbps = measuredMbps()
+        lock.unlock()
+        finish(mbps)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
@@ -478,25 +505,33 @@ private final class DouyuFLVProbeDelegate: NSObject, URLSessionDataDelegate {
             completionHandler(.allow)
         } else {
             completionHandler(.cancel)
-            finish(false, task: dataTask)
+            finish(nil)
         }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        if firstByteAt == nil { firstByteAt = Date() }
         if head.count < 3 {
             head.append(contentsOf: data.prefix(3 - head.count))
             if head.count == 3, head != [0x46, 0x4C, 0x56] {
-                finish(false, task: dataTask)
+                lock.unlock()
+                finish(nil)
                 return
             }
         }
         received += data.count
-        if received >= targetBytes {
-            finish(head == [0x46, 0x4C, 0x56], task: dataTask)
-        }
+        let elapsed = firstByteAt.map { Date().timeIntervalSince($0) } ?? 0
+        let done = received >= targetBytes || elapsed >= 2.5
+        let mbps = done ? measuredMbps() : nil
+        lock.unlock()
+        if done { finish(mbps) }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        finish(false, task: nil)
+        lock.lock()
+        let mbps = measuredMbps()
+        lock.unlock()
+        finish(mbps)
     }
 }

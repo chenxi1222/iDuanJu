@@ -131,6 +131,11 @@ final class MPVMetalView: UIView {
     /// Opening budget. The coordinator shortens it when there is somewhere else to go (another line or quality).
     static var loadTimeout: TimeInterval = 25
 
+    /// 直播预缓冲：协调器在 load 前按 isLive 设置。直播流码率
+    /// 抖动大、起播零缓冲会反复微卡，攒够 2 秒再出画换流畅
+    /// （代价是首帧晚约 2 秒）；点播保持零缓冲秒开。
+    static var liveBuffering = false
+
     private let hostView = MPVMetalView()
     var surface: UIView { hostView }
 
@@ -844,6 +849,10 @@ final class MPVMetalView: UIView {
         var muteFlag: Int32 = isMuted ? 1 : 0
         _ = mpv_set_property(handle, "mute", MPV_FORMAT_FLAG, &muteFlag)
         _ = mpv_set_property_string(handle, "pause", "yes")
+        _ = mpv_set_property_string(handle, "cache-pause-initial",
+                                    Self.liveBuffering ? "yes" : "no")
+        _ = mpv_set_property_string(handle, "cache-pause-wait",
+                                    Self.liveBuffering ? "2" : "3")
         // Always ensure video track is enabled on load (never inherit a stale `vid="no"` from background teardown/stop).
         let isBg = UIApplication.shared.applicationState == .background
         if !isBg {

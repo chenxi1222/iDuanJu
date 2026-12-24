@@ -419,7 +419,10 @@ extension PlaybackCoordinator {
                 // Tell the core what a nameless address carries (the panel keeps comparing the untouched `chosen`).
                 var opened = chosen[i]
                 if case .remote(let u, _) = src, MediaContainer.of(u, stream: opened) == .unknown, let mime = container.mime { opened?.format = mime }
-                if next.kind == .mpv { MPVPlayerEngine.loadTimeout = hasAlternative(i, src: src) ? (series.source.isDynamic || isLive ? patience : 10) : 25 }
+                if next.kind == .mpv {
+                    MPVPlayerEngine.loadTimeout = hasAlternative(i, src: src) ? (series.source.isDynamic || isLive ? patience : 10) : 25
+                    MPVPlayerEngine.liveBuffering = isLive
+                }
                 do {
                     try await next.load(src, stream: opened, start: start, title: title)
                 } catch is CancellationError {
