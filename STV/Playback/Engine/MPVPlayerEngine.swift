@@ -800,7 +800,7 @@ final class MPVMetalView: UIView {
     /// CDN/line, the resulting HTTP-FLV URL may not end in ".flv" (or may carry
     /// query parameters); checking only URL.pathExtension silently skipped the
     /// FLV-safe decoder/cache settings for those streams.
-    private static func isLiveFLVURL(_ url: URL) -> Bool {
+    static func isLiveFLVURL(_ url: URL) -> Bool {
         let scheme = url.scheme?.lowercased() ?? ""
         let host = url.host?.lowercased() ?? ""
         let ext = url.pathExtension.lowercased()
