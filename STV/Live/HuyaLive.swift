@@ -6,10 +6,11 @@ import Foundation
 /// `huya_site.dart`。以下接口于 2026-12-22 实测匿名可用（无需登录、
 /// 无需 Cookie），全部实时请求，不缓存分类与房间数据。
 ///
-/// 播放（2026-12-24 真机多轮 MPV loading failed (-13) 后定版）：
-/// 直接用页面自带 sFlvUrl + sFlvAntiCode 原样直连 FLV（汇流直播
-/// 同款取法，闭源无地址可抄），上机前探 FLV 头只留能拉到的线；
-/// wup TARS 重签名 FLV 与移动站 HLS 作后续候选轮换。
+/// 播放（2026-12-24 真机定版）：接口取流优先——wup TARS
+/// getCdnTokenInfoEx 换 token 后 buildAntiCode 重签名 FLV
+/// （SimpleLive 同款），探速选最快线；页面自带 sFlvUrl +
+/// sFlvAntiCode 直连 FLV（能播但真机反馈卡）与移动站 HLS
+/// 作后续候选轮换。
 enum HuyaLive {
     private static let userAgent =
         "Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 " +
@@ -209,27 +210,60 @@ enum HuyaLive {
             lowerName = lower.name.isEmpty ? "\(lower.rate)" : lower.name
         }
 
-        // 多线路候选（2026-12-24 真机仍 MPV -13，用户要求直接用
-        // 汇流直播同款地址）：汇流闭源无地址可抄，其等价做法就是
-        // 页面自带的 sFlvUrl + sFlvAntiCode 原样直连、不再 wup
-        // 重签名（实测 TX 页内 antiCode FLV 200 且 FLV 头正常）。
-        // 每次解析（自动失败重解析 / 手动点重试）轮换下一条：
-        // 页内 FLV TX/HS/AL（上机前并发探 FLV 头，只留真能拉到
-        // 的线，探测与播放同一 UA/Referer）→ wup 重签名 FLV →
-        // 探测通过的 HLS。HLS 不再排第一：走本地代理时 AVPlayer
-        // 与 MPV 各失败一次才换线，白烧失败次数。
+        // 多线路候选（2026-12-24 真机定版）：页内地址能播但卡，
+        // 改接口取流优先。每次解析（自动失败重解析 / 手动点重试）
+        // 轮换下一条：接口 FLV（wup 换 token + buildAntiCode
+        // 重签名，SimpleLive 同款，探速选最快线）→ 页内 FLV
+        // TX/HS/AL（探速，只留真能拉到的线）→ 探测通过的 HLS。
+        // HLS 不排第一：走本地代理时 AVPlayer 与 MPV 各失败一次
+        // 才换线，白烧失败次数。
         let ordered = lines.sorted { cdnRank(liveStr($0["sCdnType"])) < cdnRank(liveStr($1["sCdnType"])) }
         let presenterUid = channelId(html, key: "lChannelId") ?? channelId(html, key: "lSubChannelId") ?? 0
 
         var candidates: [LivePlayStream] = []
+
+        // 接口取流：逐线 wup 重签名后并发探速（读前 128KB 计时，
+        // 探测与播放同一 HYSDK UA），最快线排第一；探不通的线
+        // 不入选。播放地址在探速后重新签名生成新 seqid，避免
+        // 探测连接与播放连接同 seqid 被 CDN 判重复踢线。
+        var rankedInterfaceCDNs: [String] = []
+        if presenterUid > 0 {
+            var interfaceFLV: [(cdn: String, url: URL)] = []
+            for line in ordered where !liveStr(line["sFlvUrl"]).isEmpty {
+                if let flv = await flvURL(line: line, presenterUid: presenterUid, bitRate: bitRate) {
+                    interfaceFLV.append((liveStr(line["sCdnType"]).uppercased(), flv))
+                }
+            }
+            let scores = await probeFLVSpeeds(
+                interfaceFLV.map(\.url), headers: ["User-Agent": hysdkUA])
+            rankedInterfaceCDNs = interfaceFLV.enumerated()
+                .filter { scores[$0.offset] != nil }
+                .sorted {
+                    let a = scores[$0.offset] ?? 0
+                    let b = scores[$1.offset] ?? 0
+                    return a != b ? a > b : $0.offset < $1.offset
+                }
+                .map(\.element.cdn)
+            for cdn in rankedInterfaceCDNs {
+                guard let line = ordered.first(where: {
+                    liveStr($0["sCdnType"]).uppercased() == cdn
+                }), let fresh = await flvURL(
+                    line: line, presenterUid: presenterUid, bitRate: bitRate)
+                else { continue }
+                candidates.append(LivePlayStream(
+                    url: fresh,
+                    headers: ["User-Agent": hysdkUA],
+                    qualityName: "\(qualityName) · \(cdn) FLV·接口"))
+            }
+        }
+
+        // 页内地址原样直连作第二梯队（能播但卡，只在接口线
+        // 全部失败/轮换时才轮到）。同样探速排序、探不通不入选。
         let pageFLV: [(cdn: String, url: URL)] = ordered.compactMap { line in
             pageFlvURL(line: line, bitRate: bitRate).map {
                 (liveStr(line["sCdnType"]).uppercased(), $0)
             }
         }
-        // 探速选线：并发读每条线前 128KB 计时，按实际吞吐排序，
-        // 最快的排第一（此前只探 3 字节、固定 TX 优先，TX 慢时
-        // 整场卡顿且无从感知）。同速时保持 TX/HS/AL 原顺序。
         let probeScores = await probeFLVSpeeds(pageFLV.map(\.url), headers: mobileHeaders)
         let rankedPageFLV = pageFLV.enumerated()
             .filter { probeScores[$0.offset] != nil }
@@ -241,18 +275,7 @@ enum HuyaLive {
         for entry in rankedPageFLV {
             candidates.append(LivePlayStream(
                 url: entry.element.url, headers: mobileHeaders,
-                qualityName: "\(qualityName) · \(entry.element.cdn) FLV"))
-        }
-        if presenterUid > 0 {
-            for line in ordered where !liveStr(line["sFlvUrl"]).isEmpty {
-                if let flv = await flvURL(line: line, presenterUid: presenterUid, bitRate: bitRate) {
-                    let cdn = liveStr(line["sCdnType"]).uppercased()
-                    candidates.append(LivePlayStream(
-                        url: flv,
-                        headers: ["User-Agent": hysdkUA],
-                        qualityName: "\(qualityName) · \(cdn) FLV·重签"))
-                }
-            }
+                qualityName: "\(qualityName) · \(entry.element.cdn) FLV·页内"))
         }
         for line in ordered {
             let cdn = liveStr(line["sCdnType"]).uppercased()
@@ -262,16 +285,31 @@ enum HuyaLive {
                 url: playURL, headers: mobileHeaders,
                 qualityName: "\(qualityName) · \(cdn) HLS"))
         }
-        // 末位兜底：更低一档码率的最快线（页内地址）。前面几条
-        // 都卡/失败轮换到这里时，宁可降画质也要流畅。
-        if lowerBitRate > 0, let fastest = rankedPageFLV.first {
-            let line = ordered.first {
-                liveStr($0["sCdnType"]).uppercased() == fastest.element.cdn
-            }
-            if let line, let lowURL = pageFlvURL(line: line, bitRate: lowerBitRate) {
+        // 末位兜底：更低一档码率的最快线（接口优先，无接口线
+        // 时用页内）。前面几条都卡/失败轮换到这里时，宁可降
+        // 画质也要流畅。
+        if lowerBitRate > 0 {
+            var appendedLower = false
+            if presenterUid > 0, let cdn = rankedInterfaceCDNs.first,
+               let line = ordered.first(where: {
+                   liveStr($0["sCdnType"]).uppercased() == cdn
+               }),
+               let lowURL = await flvURL(
+                   line: line, presenterUid: presenterUid, bitRate: lowerBitRate) {
                 candidates.append(LivePlayStream(
-                    url: lowURL, headers: mobileHeaders,
-                    qualityName: "\(lowerName) · \(fastest.element.cdn) FLV"))
+                    url: lowURL, headers: ["User-Agent": hysdkUA],
+                    qualityName: "\(lowerName) · \(cdn) FLV·接口"))
+                appendedLower = true
+            }
+            if !appendedLower, let fastest = rankedPageFLV.first {
+                let line = ordered.first {
+                    liveStr($0["sCdnType"]).uppercased() == fastest.element.cdn
+                }
+                if let line, let lowURL = pageFlvURL(line: line, bitRate: lowerBitRate) {
+                    candidates.append(LivePlayStream(
+                        url: lowURL, headers: mobileHeaders,
+                        qualityName: "\(lowerName) · \(fastest.element.cdn) FLV·页内"))
+                }
             }
         }
         if !candidates.isEmpty {
@@ -289,7 +327,7 @@ enum HuyaLive {
     }
 
     /// 同一房间连续解析时轮换候选线路（自动切线/手动重试）；
-    /// 间隔超过 10 分钟视为重新进入，从第一条（页内 FLV TX）开始。
+    /// 间隔超过 10 分钟视为重新进入，从第一条（接口最快线）开始。
     private static var candidateAttempts: [String: (count: Int, at: Date)] = [:]
     private static func nextCandidateIndex(roomId: String, count: Int) -> Int {
         let now = Date()
