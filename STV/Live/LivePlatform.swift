@@ -76,17 +76,25 @@ struct LiveQualityOption: Identifiable, Hashable {
 final class LiveQualityCenter: ObservableObject {
     static let shared = LiveQualityCenter()
     @Published private(set) var byRoom: [String: (options: [LiveQualityOption], selectedId: String)] = [:]
+    /// Most recent publish, as a panel fallback: if the on-screen
+    /// room's entry is missing for any reason the panel must still
+    /// offer tiers (rates are session-wide anyway) instead of
+    /// showing an empty 线路 sheet.
+    private var lastPublished: (options: [LiveQualityOption], selectedId: String)?
 
     func publish(roomId: String, options: [LiveQualityOption], selectedId: String) {
         byRoom[roomId] = (options, selectedId)
+        if !options.isEmpty { lastPublished = (options, selectedId) }
     }
 
     func options(for roomId: String) -> [LiveQualityOption] {
-        byRoom[roomId]?.options ?? []
+        if let hit = byRoom[roomId], !hit.options.isEmpty { return hit.options }
+        return lastPublished?.options ?? []
     }
 
     func selectedId(for roomId: String) -> String {
-        byRoom[roomId]?.selectedId ?? ""
+        if let hit = byRoom[roomId], !hit.options.isEmpty { return hit.selectedId }
+        return lastPublished?.selectedId ?? ""
     }
 }
 

@@ -268,12 +268,20 @@ enum DouyuLive {
                     : "")
         }
         guard !tiers.isEmpty else {
-            await MainActor.run {
-                LiveQualityCenter.shared.publish(
-                    roomId: rid, options: [], selectedId: "")
-            }
+            // 菜单没给档位时也不要用 rate=-1 的原画流（高码率卡
+            // 画面），明确要超清档。
+            let data = try await fetchPlayData(
+                headers: headers, playURL: playURL,
+                form: "\(signed)&cdn=\(lines[0].cdn)&rate=3")
             return try stream(
-                from: menu, qualityName: "最高画质", lineName: lines[0].name)
+                from: data, qualityName: "超清", lineName: lines[0].name)
+        }
+        // 先把档位发给播放器面板，再逐线路取流：取流重试期间
+        // 面板也不能是空的。
+        await MainActor.run {
+            LiveQualityCenter.shared.publish(
+                roomId: rid, options: options,
+                selectedId: tiers[defaultTierIndex(tiers)].rate)
         }
 
         let startTier = defaultTierIndex(tiers)

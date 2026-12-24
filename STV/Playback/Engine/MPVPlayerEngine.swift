@@ -849,8 +849,24 @@ final class MPVMetalView: UIView {
         var muteFlag: Int32 = isMuted ? 1 : 0
         _ = mpv_set_property(handle, "mute", MPV_FORMAT_FLAG, &muteFlag)
         _ = mpv_set_property_string(handle, "pause", "yes")
+        // Live FLV (斗鱼/虎牙/哔哩哔哩）: first seconds fine, then
+        // 花屏 + ~1 fps with audio running on. The prebuffer-then-
+        // drain cache, seekable cache and VO frame dropping all
+        // conspire once the buffer thins, and VideoToolbox zero-
+        // copy stalls on FLV GOP boundaries. Play it the plain
+        // media-kit way: no initial cache pause, no seekable
+        // cache, no frame dropping, software decode (720p/1080p
+        // live is cheap on current iPhones).
+        let liveFLV = Self.liveBuffering
+            && u.pathExtension.lowercased() == "flv"
+        _ = mpv_set_property_string(handle, "hwdec",
+                                    liveFLV ? "no" : "videotoolbox")
+        _ = mpv_set_property_string(handle, "framedrop",
+                                    liveFLV ? "no" : "vo")
+        _ = mpv_set_property_string(handle, "demuxer-seekable-cache",
+                                    liveFLV ? "no" : "yes")
         _ = mpv_set_property_string(handle, "cache-pause-initial",
-                                    Self.liveBuffering ? "yes" : "no")
+                                    Self.liveBuffering && !liveFLV ? "yes" : "no")
         _ = mpv_set_property_string(handle, "cache-pause-wait",
                                     Self.liveBuffering ? "2" : "3")
         // Live FLV must not reconnect inside the demuxer: lavf splices
