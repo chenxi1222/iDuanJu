@@ -6,11 +6,12 @@ import Foundation
 /// `huya_site.dart`。以下接口于 2026-12-22 实测匿名可用（无需登录、
 /// 无需 Cookie），全部实时请求，不缓存分类与房间数据。
 ///
-/// 播放（2026-12-24 真机定版）：接口取流优先——wup TARS
-/// getCdnTokenInfoEx 换 token 后 buildAntiCode 重签名 FLV
-/// （SimpleLive 同款），探速选最快线；页面自带 sFlvUrl +
-/// sFlvAntiCode 直连 FLV（能播但真机反馈卡）与移动站 HLS
-/// 作后续候选轮换。
+/// 播放（2026-12-24 借鉴用户提供的虎牙 py 优化卡顿）：
+/// mp.huya.com profileRoom 取 baseSteamInfoList，本地按
+/// Android App 身份（ctype=huya_adr、t=102）重签名 HTTPS
+/// FLV，Android SDK UA 播放；按 iMobilePriorityRate 排序后
+/// 顺序探速（不再 6 条并发探速抢带宽/触发限速），默认封顶
+/// 超清 2000。页内地址与 HLS 只作后续轮换兜底。
 enum HuyaLive {
     private static let userAgent =
         "Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 " +
@@ -20,13 +21,14 @@ enum HuyaLive {
         ["User-Agent": userAgent, "Referer": "https://m.huya.com/"]
     }
 
-    /// 播放/wup 请求的 HYSDK 客户端指纹（与上游 PlatformIdentity
-    /// 逐字一致，含逗号后空格；换移动 UA 实测 FLV 播几秒被踢）。
-    private static let hysdkUA =
-        "HYSDK(Windows, 30000002)_APP(pc_exe&7060000&official)_SDK(trans&2.32.3.5646)"
-
-    /// 签名毫秒单调递增（PureLive：seqid 相同会被 CDN 判重复连接关闭）。
-    private static var lastSignatureMillis: Int64 = 0
+    /// 虎牙 py 实测的 Android App SDK UA：与 huya_adr 本地签名
+    /// 配套，FLV 持续连接不被踢；Accept-Encoding identity
+    /// 避免 CDN 压缩干扰码率。
+    private static let androidMediaUA =
+        "android, 20000313_APP(adr&13.6.10&tencent&35)_SDK(trans&2.36.10-rel)_IPSTACK(3)"
+    private static var androidMediaHeaders: [String: String] {
+        ["User-Agent": androidMediaUA, "Accept-Encoding": "identity"]
+    }
 
     // MARK: - 分类
 
@@ -170,160 +172,209 @@ enum HuyaLive {
         return liveInt(v)
     }
 
-    // MARK: - 播放地址（HLS 直达）
+    // MARK: - 播放地址（借鉴虎牙 py：Android 本地签名 FLV）
 
-    /// 解析移动站直播间页的 `window.HNF_GLOBAL_INIT`，取最高清晰度档
-    /// 的 HLS 线路。roomId 为 profileRoom（房间号）。
+    /// 取流顺序（py 同款）：mp.huya.com profileRoom 的
+    /// baseSteamInfoList 优先，移动站 HNF_GLOBAL_INIT 兜底。
+    /// 每条线用 fm 本地重签名成 Android App 身份的 HTTPS FLV，
+    /// 按服务端 iMobilePriorityRate 排序后顺序探速选线；
+    /// 默认封顶超清 2000（此前蓝光 4000 + 6 条并发探速真机卡）。
     static func playStream(roomId: String) async throws -> LivePlayStream {
-        let url = "https://m.huya.com/\(LiveHTTP.enc(roomId))"
-        let html = try await LiveHTTP.text(url: url, headers: mobileHeaders)
-        let root = try parseGlobalInit(html)
+        var lines: [[String: Any]] = []
+        var tierRows: [[String: Any]] = []
+        var fallback: URL?
 
-        let roomInfo = liveDict(root["roomInfo"])
-        // eLiveStatus == 2 才是在播。
-        guard liveInt(roomInfo["eLiveStatus"]) == 2 else {
-            throw LivePlatformError("主播未开播")
+        // 1) mp 接口（py 的 _room_info 首选）。
+        let mpURL = "https://mp.huya.com/cache.php?m=Live&do=profileRoom"
+            + "&roomid=\(LiveHTTP.enc(roomId))"
+        if let resp = try? await LiveHTTP.json(url: mpURL, headers: mobileHeaders) {
+            let data = liveDict(resp["data"])
+            let stream = liveDict(data["stream"])
+            let baseLines = liveArray(stream["baseSteamInfoList"])
+            if !baseLines.isEmpty {
+                guard liveStr(data["liveStatus"]) == "ON" else {
+                    throw LivePlatformError("主播未开播")
+                }
+                lines = baseLines
+                tierRows = liveArray(liveDict(data["liveData"])["bitRateInfo"])
+                if tierRows.isEmpty {
+                    tierRows = liveArray(liveDict(stream["flv"])["rateArray"])
+                }
+            }
         }
-        let streamInfo = liveDict(liveDict(roomInfo["tLiveInfo"])["tLiveStreamInfo"])
-        let lines = liveArray(liveDict(streamInfo["vStreamInfo"])["value"])
 
-        // 清晰度档位：iBitRate == 0 是原画（蓝光20M/30M）。此前封顶
-        // 8000（蓝光8M）真机能播但卡：8Mbps 对移动网络/代理出口
-        // 余量太小，突发后易断续。封顶降到 4000（蓝光4M，仍是
-        // 1080p 档），取不超封顶的最高档；再记一档更低的作末位
-        // 兜底候选，自动/手动换线轮换到它时以流畅优先。
-        // 只有原画一档时才用原画。
+        // 2) mp 无流信息时回退移动站页面解析（py 的 fallback）。
+        if lines.isEmpty {
+            let url = "https://m.huya.com/\(LiveHTTP.enc(roomId))"
+            let html = try await LiveHTTP.text(url: url, headers: mobileHeaders)
+            let root = try parseGlobalInit(html)
+            let roomInfo = liveDict(root["roomInfo"])
+            guard liveInt(roomInfo["eLiveStatus"]) == 2 else {
+                throw LivePlatformError("主播未开播")
+            }
+            let streamInfo = liveDict(liveDict(roomInfo["tLiveInfo"])["tLiveStreamInfo"])
+            lines = liveArray(liveDict(streamInfo["vStreamInfo"])["value"])
+            tierRows = liveArray(liveDict(streamInfo["vBitRateInfo"])["value"])
+            fallback = fallbackURL(root: root, roomInfo: roomInfo)
+        }
+
+        // 清晰度：封顶 2000（超清），取不超封顶最高档；没有
+        // ≤2000 的档时取最低档（宁可降画质也要流畅）；只有
+        // 原画（iBitRate=0）时才用原画。再记一档更低的作末位兜底。
+        let tiers = tierRows
+            .map { (rate: liveInt($0["iBitRate"]), name: liveStr($0["sDisplayName"])) }
+            .filter { $0.rate > 0 }
+            .sorted { $0.rate > $1.rate }
         var qualityName = "原画"
         var bitRate: Int64 = 0
         var lowerName = ""
         var lowerBitRate: Int64 = 0
-        let tiers = liveArray(liveDict(streamInfo["vBitRateInfo"])["value"])
-            .map { (rate: liveInt($0["iBitRate"]), name: liveStr($0["sDisplayName"])) }
-            .filter { $0.rate != 0 && $0.rate <= 4000 }
-            .sorted { $0.rate > $1.rate }
-        if let top = tiers.first {
+        if let top = tiers.first(where: { $0.rate <= 2000 }) ?? tiers.last {
             bitRate = top.rate
             qualityName = top.name.isEmpty ? "\(top.rate)" : top.name
-        }
-        if let lower = tiers.dropFirst().first {
-            lowerBitRate = lower.rate
-            lowerName = lower.name.isEmpty ? "\(lower.rate)" : lower.name
+            if let lower = tiers.first(where: { $0.rate < top.rate }) {
+                lowerBitRate = lower.rate
+                lowerName = lower.name.isEmpty ? "\(lower.rate)" : lower.name
+            }
         }
 
-        // 多线路候选（2026-12-24 真机定版）：页内地址能播但卡，
-        // 改接口取流优先。每次解析（自动失败重解析 / 手动点重试）
-        // 轮换下一条：接口 FLV（wup 换 token + buildAntiCode
-        // 重签名，SimpleLive 同款，探速选最快线）→ 页内 FLV
-        // TX/HS/AL（探速，只留真能拉到的线）→ 探测通过的 HLS。
-        // HLS 不排第一：走本地代理时 AVPlayer 与 MPV 各失败一次
-        // 才换线，白烧失败次数。
-        let ordered = lines.sorted { cdnRank(liveStr($0["sCdnType"])) < cdnRank(liveStr($1["sCdnType"])) }
-        let presenterUid = channelId(html, key: "lChannelId") ?? channelId(html, key: "lSubChannelId") ?? 0
+        // 线路排序：服务端移动优先级高者先（py 的 priority），
+        // 其次 Web 优先级、线路号；不再写死 TX>HS>AL。
+        let ordered = lines.sorted {
+            let aMobile = liveInt($0["iMobilePriorityRate"])
+            let bMobile = liveInt($1["iMobilePriorityRate"])
+            if aMobile != bMobile { return aMobile > bMobile }
+            let aWeb = liveInt($0["iWebPriorityRate"])
+            let bWeb = liveInt($1["iWebPriorityRate"])
+            if aWeb != bWeb { return aWeb > bWeb }
+            return liveInt($0["iLineIndex"]) < liveInt($1["iLineIndex"])
+        }
 
         var candidates: [LivePlayStream] = []
 
-        // 接口取流：逐线 wup 重签名后并发探速（读前 128KB 计时，
-        // 探测与播放同一 HYSDK UA），最快线排第一；探不通的线
-        // 不入选。播放地址在探速后重新签名生成新 seqid，避免
-        // 探测连接与播放连接同 seqid 被 CDN 判重复踢线。
-        var rankedInterfaceCDNs: [String] = []
-        if presenterUid > 0 {
-            var interfaceFLV: [(cdn: String, url: URL)] = []
-            for line in ordered where !liveStr(line["sFlvUrl"]).isEmpty {
-                if let flv = await flvURL(line: line, presenterUid: presenterUid, bitRate: bitRate) {
-                    interfaceFLV.append((liveStr(line["sCdnType"]).uppercased(), flv))
-                }
+        // Android 本地签名 FLV：顺序逐线探速（读 384KB 计时，
+        // 单线最长 1.5 秒），不并发——此前接口+页内 6 条并发
+        // 探速会抢带宽并可能触发 CDN 限速，探出的“最快”也
+        // 只是突发。探速后为每条入选线重新签名（新 uid/seqid），
+        // 避免与探测连接同身份被判重复。
+        var scored: [(line: [String: Any], cdn: String, score: Double, order: Int)] = []
+        for (order, line) in ordered.enumerated() {
+            guard let probeURL = signedURL(line: line, kind: "flv", bitRate: bitRate)
+            else { continue }
+            if let score = await probeFLVSpeed(
+                probeURL, headers: androidMediaHeaders,
+                targetBytes: 384 * 1024, timeout: 1.5) {
+                scored.append((line, liveStr(line["sCdnType"]).uppercased(), score, order))
             }
-            let scores = await probeFLVSpeeds(
-                interfaceFLV.map(\.url), headers: ["User-Agent": hysdkUA])
-            rankedInterfaceCDNs = interfaceFLV.enumerated()
-                .filter { scores[$0.offset] != nil }
-                .sorted {
-                    let a = scores[$0.offset] ?? 0
-                    let b = scores[$1.offset] ?? 0
-                    return a != b ? a > b : $0.offset < $1.offset
-                }
-                .map(\.element.cdn)
-            for cdn in rankedInterfaceCDNs {
-                guard let line = ordered.first(where: {
-                    liveStr($0["sCdnType"]).uppercased() == cdn
-                }), let fresh = await flvURL(
-                    line: line, presenterUid: presenterUid, bitRate: bitRate)
-                else { continue }
-                candidates.append(LivePlayStream(
-                    url: fresh,
-                    headers: ["User-Agent": hysdkUA],
-                    qualityName: "\(qualityName) · \(cdn) FLV·接口"))
-            }
+        }
+        scored.sort { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }
+        for entry in scored {
+            guard let fresh = signedURL(line: entry.line, kind: "flv", bitRate: bitRate)
+            else { continue }
+            candidates.append(LivePlayStream(
+                url: fresh, headers: androidMediaHeaders,
+                qualityName: "\(qualityName) · \(entry.cdn) FLV"))
         }
 
-        // 页内地址原样直连作第二梯队（能播但卡，只在接口线
-        // 全部失败/轮换时才轮到）。同样探速排序、探不通不入选。
-        let pageFLV: [(cdn: String, url: URL)] = ordered.compactMap { line in
-            pageFlvURL(line: line, bitRate: bitRate).map {
-                (liveStr(line["sCdnType"]).uppercased(), $0)
-            }
-        }
-        let probeScores = await probeFLVSpeeds(pageFLV.map(\.url), headers: mobileHeaders)
-        let rankedPageFLV = pageFLV.enumerated()
-            .filter { probeScores[$0.offset] != nil }
-            .sorted {
-                let a = probeScores[$0.offset] ?? 0
-                let b = probeScores[$1.offset] ?? 0
-                return a != b ? a > b : $0.offset < $1.offset
-            }
-        for entry in rankedPageFLV {
-            candidates.append(LivePlayStream(
-                url: entry.element.url, headers: mobileHeaders,
-                qualityName: "\(qualityName) · \(entry.element.cdn) FLV·页内"))
-        }
+        // HLS 同样 Android 签名作轮换候选（py：FLV 持续连接
+        // 优先，HLS 易 403，只排在 FLV 之后；不预探分片，
+        // 避免再增加开播前连接）。
         for line in ordered {
+            guard let playURL = signedURL(line: line, kind: "hls", bitRate: bitRate)
+            else { continue }
             let cdn = liveStr(line["sCdnType"]).uppercased()
-            guard let playURL = hlsURL(line: line, bitRate: bitRate),
-                  await probePlaylistAndSegment(playURL) else { continue }
             candidates.append(LivePlayStream(
-                url: playURL, headers: mobileHeaders,
+                url: playURL, headers: androidMediaHeaders,
                 qualityName: "\(qualityName) · \(cdn) HLS"))
         }
-        // 末位兜底：更低一档码率的最快线（接口优先，无接口线
-        // 时用页内）。前面几条都卡/失败轮换到这里时，宁可降
-        // 画质也要流畅。
-        if lowerBitRate > 0 {
-            var appendedLower = false
-            if presenterUid > 0, let cdn = rankedInterfaceCDNs.first,
-               let line = ordered.first(where: {
-                   liveStr($0["sCdnType"]).uppercased() == cdn
-               }),
-               let lowURL = await flvURL(
-                   line: line, presenterUid: presenterUid, bitRate: lowerBitRate) {
+
+        // 末位兜底：更低一档码率的最优线。前面都卡/失败轮换
+        // 到这里时，宁可降画质也要流畅。
+        if lowerBitRate > 0, let best = scored.first,
+           let lowURL = signedURL(line: best.line, kind: "flv", bitRate: lowerBitRate) {
+            candidates.append(LivePlayStream(
+                url: lowURL, headers: androidMediaHeaders,
+                qualityName: "\(lowerName) · \(best.cdn) FLV"))
+        }
+
+        // 签名全失败时才用页内地址原样直连（旧路径，能播但卡）。
+        if candidates.isEmpty {
+            for line in ordered {
+                guard let playURL = pageFlvURL(line: line, bitRate: bitRate)
+                else { continue }
+                let cdn = liveStr(line["sCdnType"]).uppercased()
                 candidates.append(LivePlayStream(
-                    url: lowURL, headers: ["User-Agent": hysdkUA],
-                    qualityName: "\(lowerName) · \(cdn) FLV·接口"))
-                appendedLower = true
-            }
-            if !appendedLower, let fastest = rankedPageFLV.first {
-                let line = ordered.first {
-                    liveStr($0["sCdnType"]).uppercased() == fastest.element.cdn
-                }
-                if let line, let lowURL = pageFlvURL(line: line, bitRate: lowerBitRate) {
-                    candidates.append(LivePlayStream(
-                        url: lowURL, headers: mobileHeaders,
-                        qualityName: "\(lowerName) · \(fastest.element.cdn) FLV·页内"))
-                }
+                    url: playURL, headers: mobileHeaders,
+                    qualityName: "\(qualityName) · \(cdn) FLV·页内"))
             }
         }
         if !candidates.isEmpty {
             let index = nextCandidateIndex(roomId: roomId, count: candidates.count)
             return candidates[index]
         }
-
-        // 兜底：vStreamInfo 为空（或线路都拼不出可用地址）时，
-        // 用 roomProfile.liveLineUrl（base64，解码后是 //host/... 形态）。
-        if let fallback = fallbackURL(root: root, roomInfo: roomInfo) {
+        if let fallback {
             return LivePlayStream(url: fallback, headers: mobileHeaders,
                                   qualityName: "原画")
         }
         throw LivePlatformError("未获取到播放地址")
+    }
+
+    /// py 的 _sign_huya_url 本地移植：从 sFlvAntiCode/sHlsAntiCode
+    /// 的 fm 解出前缀，随机 uid + 当前时间重算 wsSecret，
+    /// ctype=huya_adr、t=102、codec=264；FLV 强制 HTTPS，
+    /// HLS 保持 HTTP（py 实测 HLS 走 https 更易被限）。
+    private static func signedURL(line: [String: Any], kind: String, bitRate: Int64) -> URL? {
+        let streamName = liveStr(line["sStreamName"])
+        var base = liveStr(line[kind == "flv" ? "sFlvUrl" : "sHlsUrl"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffix = liveStr(line[kind == "flv" ? "sFlvUrlSuffix" : "sHlsUrlSuffix"])
+        let anti = liveStr(line[kind == "flv" ? "sFlvAntiCode" : "sHlsAntiCode"])
+        if streamName.isEmpty || base.isEmpty || anti.isEmpty { return nil }
+        if base.hasPrefix("//") {
+            base = (kind == "flv" ? "https:" : "http:") + base
+        } else if kind == "flv", base.hasPrefix("http://") {
+            base = "https://" + String(base.dropFirst("http://".count))
+        } else if kind != "flv", base.hasPrefix("https://") {
+            base = "http://" + String(base.dropFirst("https://".count))
+        }
+        while base.hasSuffix("/") { base = String(base.dropLast()) }
+
+        var params: [String: String] = [:]
+        for pair in anti.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1)
+            if kv.count == 2 {
+                params[String(kv[0])] =
+                    String(kv[1]).removingPercentEncoding ?? String(kv[1])
+            }
+        }
+        guard let fmEncoded = params["fm"],
+              let fmData = Data(base64Encoded: fmEncoded),
+              let fm = String(data: fmData, encoding: .utf8),
+              let prefix = fm.split(separator: "_").first, !prefix.isEmpty
+        else { return nil }
+
+        let nowMillis = Int64(Date().timeIntervalSince1970 * 1000)
+        let uid = 1_400_000_000_000 + Int64.random(in: 0..<99_999_999_999)
+        let seqId = uid + nowMillis
+        let wsTime = String(Int64(Date().timeIntervalSince1970) + 21600, radix: 16)
+        let ss = liveMD5Hex("\(seqId)|huya_adr|102")
+        let wsSecret = liveMD5Hex("\(prefix)_\(uid)_\(streamName)_\(ss)_\(wsTime)")
+        var parts = [
+            "wsSecret=\(wsSecret)",
+            "wsTime=\(wsTime)",
+            "seqid=\(seqId)",
+            "ctype=huya_adr",
+            "ver=1",
+            "fs=\(params["fs"] ?? "bgct")",
+            "u=\(uid)",
+            "t=102",
+            "sv=2401090219",
+            "sdk_sid=\(nowMillis)",
+            "codec=264",
+        ]
+        if bitRate > 0 { parts.append("ratio=\(bitRate)") }
+        let ext = suffix.isEmpty ? (kind == "flv" ? "flv" : "m3u8") : suffix
+        return URL(string: "\(base)/\(streamName).\(ext)?\(parts.joined(separator: "&"))")
     }
 
     /// 同一房间连续解析时轮换候选线路（自动切线/手动重试）；
@@ -339,35 +390,8 @@ enum HuyaLive {
         return count > 0 ? attempt % count : 0
     }
 
-    private static func channelId(_ html: String, key: String) -> Int64? {
-        guard let regex = try? NSRegularExpression(pattern: "\(key)\":([0-9]+)"),
-              let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..<html.endIndex, in: html)),
-              let range = Range(match.range(at: 1), in: html),
-              let value = Int64(html[range]), value > 0 else { return nil }
-        return value
-    }
-
-    /// {sFlvUrl}/{sStreamName}.flv?{重签名 antiCode}&codec=264[&ratio=]
-    private static func flvURL(line: [String: Any], presenterUid: Int64, bitRate: Int64) async -> URL? {
-        let streamName = liveStr(line["sStreamName"])
-        var base = liveStr(line["sFlvUrl"]).trimmingCharacters(in: .whitespacesAndNewlines)
-        if streamName.isEmpty || base.isEmpty { return nil }
-        // 上游基址原样使用（http://tx.flv.huya.com/src），不改 https：
-        // 改 https 是本地变体，真机节点对 https FLV 拒绝时无从区分。
-        if base.hasPrefix("//") {
-            base = "http:" + base
-        }
-        while base.hasSuffix("/") { base = String(base.dropLast()) }
-        guard let token = await cdnToken(streamName: streamName),
-              let antiCode = buildAntiCode(stream: streamName, presenterUid: presenterUid, token: token)
-        else { return nil }
-        var urlString = "\(base)/\(streamName).flv?\(antiCode)&codec=264"
-        if bitRate > 0 { urlString += "&ratio=\(bitRate)" }
-        return URL(string: urlString)
-    }
-
     /// 页面自带地址原样直连：{sFlvUrl}/{sStreamName}.flv?{sFlvAntiCode}
-    /// &codec=264[&ratio=]，不重签名（汇流直播同款取法）。
+    /// &codec=264[&ratio=]，不重签名（签名全失败时兜底）。
     private static func pageFlvURL(line: [String: Any], bitRate: Int64) -> URL? {
         let streamName = liveStr(line["sStreamName"])
         var base = liveStr(line["sFlvUrl"]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -383,30 +407,20 @@ enum HuyaLive {
         return URL(string: urlString)
     }
 
-    /// 并发探各线 FLV 吞吐：读前 128KB（或 2.5 秒超时）计时，
-    /// 返回下标 -> 字节/秒；拉不到或头不是 FLV 的线不入选。
+    /// 顺序探单线 FLV 吞吐：读满目标字节或超时计时，
+    /// 返回字节/秒；拉不到或头不是 FLV 判失败。
     /// 探测头与播放头一致，避免探通了播放却被 CDN 按 UA 拒绝。
-    private static func probeFLVSpeeds(_ urls: [URL], headers: [String: String]) async -> [Int: Double] {
-        await withTaskGroup(of: (Int, Double?).self) { group in
-            for (index, url) in urls.enumerated() {
-                group.addTask { (index, await probeFLVSpeed(url, headers: headers)) }
-            }
-            var scores: [Int: Double] = [:]
-            for await (index, score) in group {
-                if let score { scores[index] = score }
-            }
-            return scores
-        }
-    }
-
-    private static func probeFLVSpeed(_ url: URL, headers: [String: String]) async -> Double? {
+    private static func probeFLVSpeed(
+        _ url: URL, headers: [String: String],
+        targetBytes: Int = 128 * 1024, timeout: TimeInterval = 2.5
+    ) async -> Double? {
         var req = URLRequest(url: url)
-        req.timeoutInterval = 2.5
+        req.timeoutInterval = timeout
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-        let delegate = FLVProbeDelegate(targetBytes: 128 * 1024)
+        let delegate = FLVProbeDelegate(targetBytes: targetBytes)
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 2.5
-        config.timeoutIntervalForResource = 2.5
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         return await withCheckedContinuation { continuation in
@@ -415,153 +429,6 @@ enum HuyaLive {
         }
     }
 
-    /// 上游 buildAntiCode 原样移植：fm 解码取 `_` 前段作 secretPrefix，
-    /// 输出只含上游那组参数（fm 保留在 URL 里、t 缺省 0、wsTime 不改大小写）。
-    private static func buildAntiCode(stream: String, presenterUid: Int64, token: String) -> String? {
-        var params: [String: String] = [:]
-        for pair in token.split(separator: "&") {
-            let kv = pair.split(separator: "=", maxSplits: 1)
-            if kv.count == 2 { params[String(kv[0])] = String(kv[1]) }
-        }
-        guard let fmEncoded = params["fm"], let wsTime = params["wsTime"],
-              let fmData = Data(base64Encoded: fmEncoded.removingPercentEncoding ?? fmEncoded),
-              let fm = String(data: fmData, encoding: .utf8),
-              let secretPrefix = fm.split(separator: "_").first
-        else { return nil }
-        let ctype = params["ctype"] ?? "huya_pc_exe"
-        let platformId = Int64(params["t"] ?? "0") ?? 0
-        let isWap = platformId == 103
-        let nowMillis = Int64(Date().timeIntervalSince1970 * 1000)
-        let millis = max(nowMillis, lastSignatureMillis + 1)
-        lastSignatureMillis = millis
-        let seqId = presenterUid + millis
-        let secretHash = liveMD5Hex("\(seqId)|\(ctype)|\(platformId)")
-        let low = UInt64(bitPattern: presenterUid) & 0xFFFF_FFFF
-        let rotated = ((low << 8) | (low >> 24)) & 0xFFFF_FFFF
-        let convertUid = Int64(bitPattern: (UInt64(bitPattern: presenterUid) & ~UInt64(0xFFFF_FFFF)) | rotated)
-        let calcUid = isWap ? presenterUid : convertUid
-        let secretStr = "\(secretPrefix)_\(calcUid)_\(stream)_\(secretHash)_\(wsTime)"
-        let wsSecret = liveMD5Hex(secretStr)
-        var parts = [
-            "wsSecret=\(wsSecret)",
-            "wsTime=\(wsTime)",
-            "seqid=\(seqId)",
-            "ctype=\(ctype)",
-            "ver=1",
-            "fs=\(params["fs"] ?? "")",
-            "fm=\(LiveHTTP.enc(fmEncoded.removingPercentEncoding ?? fmEncoded))",
-            "t=\(platformId)",
-        ]
-        if isWap {
-            let ct = (Double(Int64(wsTime, radix: 16) ?? 0) + Double.random(in: 0..<1)) * 1000
-            let uuid = Int64(((ct.truncatingRemainder(dividingBy: 1e10) + Double.random(in: 0..<1)) * 1e3)
-                .truncatingRemainder(dividingBy: 0xFFFF_FFFF))
-            parts.append("uid=\(presenterUid)")
-            parts.append("uuid=\(uuid)")
-        } else {
-            parts.append("u=\(convertUid)")
-        }
-        return parts.joined(separator: "&")
-    }
-
-    /// wup TARS `getCdnTokenInfoEx`（servant liveui）换 sFlvToken。
-    private static func cdnToken(streamName: String) async -> String? {
-        var uid = Data()
-        uid += Tars.int(0, tag: 0) + Tars.string("", tag: 1) + Tars.string("", tag: 2)
-        uid += Tars.string("pc_exe&7060000&official", tag: 3)
-        uid += Tars.string("", tag: 4) + Tars.int(0, tag: 5)
-        uid += Tars.string("", tag: 6) + Tars.string("", tag: 7)
-        var req = Data()
-        req += Tars.string("", tag: 0) + Tars.string(streamName, tag: 1)
-        req += Tars.int(0, tag: 2) + Tars.struct(uid, tag: 3) + Tars.int(66, tag: 4)
-        let inner = Tars.mapStringBytes(["tReq": Tars.struct(req, tag: 0)], tag: 0)
-        var packet = Data()
-        packet += Tars.int(3, tag: 1) + Tars.int(0, tag: 2) + Tars.int(0, tag: 3)
-        packet += Tars.int(0, tag: 4) + Tars.string("liveui", tag: 5)
-        packet += Tars.string("getCdnTokenInfoEx", tag: 6) + Tars.bytes(inner, tag: 7)
-        packet += Tars.int(0, tag: 8) + Tars.mapStringString([:], tag: 9)
-        packet += Tars.mapStringString([:], tag: 10)
-        var payload = Data()
-        var size = UInt32(packet.count + 4).bigEndian
-        payload.append(Data(bytes: &size, count: 4))
-        payload += packet
-        guard let (data, http) = try? await LiveHTTP.data(
-            url: "https://wup.huya.com", method: "POST",
-            headers: ["Content-Type": "application/x-wup", "User-Agent": hysdkUA,
-                      "Origin": "https://m.huya.com/", "Referer": "https://m.huya.com/"],
-            body: payload),
-              let http, http.statusCode == 200, data.count > 4 else { return nil }
-        // RequestPacket.sBuffer(tag7) -> map tag0 -> "tRsp" -> struct tag0 sFlvToken
-        guard let fields = Tars.parse(data.dropFirst(4)),
-              case .bytes(let buffer)? = fields[7],
-              let mapFields = Tars.parse(buffer),
-              case .map(let entries)? = mapFields[0],
-              case .bytes(let rspBytes)? = entries["tRsp"],
-              let rspFields = Tars.parse(rspBytes),
-              case .struct(let rsp)? = rspFields[0],
-              case .string(let token)? = rsp[0], !token.isEmpty else { return nil }
-        return token
-    }
-
-    private static func cdnRank(_ cdnType: String) -> Int {
-        switch cdnType.uppercased() {
-        case "TX": return 0
-        case "HS": return 1
-        case "AL": return 2
-        default: return 3
-        }
-    }
-
-    /// 探测播放列表与首分片都可达（HS 线实测列表 200 但分片 404，
-    /// AL 线列表 403，只探列表会把坏线交给播放器）。
-    private static func probePlaylistAndSegment(_ url: URL) async -> Bool {
-        guard let (data, http) = try? await LiveHTTP.data(
-            url: url.absoluteString, headers: mobileHeaders),
-              let http, http.statusCode == 200,
-              let text = String(data: data, encoding: .utf8),
-              text.contains("#EXTM3U") else { return false }
-        guard let segment = text.split(separator: "\n")
-            .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-            .first(where: { !$0.isEmpty && !$0.hasPrefix("#") }),
-              let segmentURL = URL(string: segment, relativeTo: url)?.absoluteURL
-        else { return false }
-        var headers = mobileHeaders
-        headers["Range"] = "bytes=0-65535"
-        guard let (segData, segHTTP) = try? await LiveHTTP.data(
-            url: segmentURL.absoluteString, headers: headers),
-              let segHTTP, segHTTP.statusCode == 200 || segHTTP.statusCode == 206,
-              segData.first == 0x47 else { return false }
-        return true
-    }
-
-    /// 拼 HLS 地址：{sHlsUrl 换 https}/{sStreamName}.m3u8?{sHlsAntiCode}，
-    /// 非原画档追加 &ratio={iBitRate} 指定码率。
-    private static func hlsURL(line: [String: Any], bitRate: Int64) -> URL? {
-        let streamName = liveStr(line["sStreamName"])
-        var base = liveStr(line["sHlsUrl"]).trimmingCharacters(in: .whitespacesAndNewlines)
-        if streamName.isEmpty || base.isEmpty { return nil }
-        // sHlsUrl 原始是 http://tx.hls.huya.com/src 形态，统一换 https。
-        if base.hasPrefix("http://") {
-            base = "https://" + String(base.dropFirst("http://".count))
-        } else if base.hasPrefix("//") {
-            base = "https:" + base
-        } else if !base.hasPrefix("https://") {
-            base = "https://" + base
-        }
-        while base.hasSuffix("/") { base = String(base.dropLast()) }
-
-        var antiCode = liveStr(line["sHlsAntiCode"])
-        while antiCode.hasPrefix("?") || antiCode.hasPrefix("&") {
-            antiCode = String(antiCode.dropFirst())
-        }
-        var urlString = "\(base)/\(streamName).m3u8"
-        if !antiCode.isEmpty { urlString += "?\(antiCode)" }
-        if bitRate > 0 {
-            urlString += (antiCode.isEmpty ? "?" : "&") + "ratio=\(bitRate)"
-        }
-        guard let url = URL(string: urlString), url.scheme == "https" else { return nil }
-        return url
-    }
 
     private static func fallbackURL(root: [String: Any], roomInfo: [String: Any]) -> URL? {
         var profile = liveDict(root["roomProfile"])
@@ -616,166 +483,6 @@ enum HuyaLive {
             throw LivePlatformError("直播间数据解析失败")
         }
         return dict
-    }
-}
-
-/// 极简 TARS 编解码（只覆盖 wup getCdnTokenInfoEx 用到的类型）。
-private enum Tars {
-    enum Value {
-        case int(Int64)
-        case string(String)
-        case bytes(Data)
-        case map([String: Value])
-        case `struct`([Int: Value])
-        case other
-    }
-
-    private static func head(_ type: UInt8, tag: Int) -> Data {
-        tag < 15 ? Data([UInt8(tag << 4) | type]) : Data([0xF0 | type, UInt8(tag)])
-    }
-
-    static func int(_ n: Int64, tag: Int) -> Data {
-        if n == 0 { return head(12, tag: tag) }
-        if (-128...127).contains(n) { return head(0, tag: tag) + Data([UInt8(bitPattern: Int8(n))]) }
-        if (-32768...32767).contains(n) {
-            var v = Int16(n).bigEndian
-            return head(1, tag: tag) + Data(bytes: &v, count: 2)
-        }
-        if n >= Int64(Int32.min) && n <= Int64(Int32.max) {
-            var v = Int32(n).bigEndian
-            return head(2, tag: tag) + Data(bytes: &v, count: 4)
-        }
-        var v = n.bigEndian
-        return head(3, tag: tag) + Data(bytes: &v, count: 8)
-    }
-
-    static func string(_ s: String, tag: Int) -> Data {
-        let bytes = Data(s.utf8)
-        if bytes.count > 255 {
-            var len = UInt32(bytes.count).bigEndian
-            return head(7, tag: tag) + Data(bytes: &len, count: 4) + bytes
-        }
-        return head(6, tag: tag) + Data([UInt8(bytes.count)]) + bytes
-    }
-
-    static func bytes(_ b: Data, tag: Int) -> Data {
-        head(13, tag: tag) + head(0, tag: 0) + int(Int64(b.count), tag: 0) + b
-    }
-
-    static func `struct`(_ body: Data, tag: Int) -> Data {
-        head(10, tag: tag) + body + head(11, tag: 0)
-    }
-
-    static func mapStringBytes(_ map: [String: Data], tag: Int) -> Data {
-        var out = head(8, tag: tag) + int(Int64(map.count), tag: 0)
-        for (k, v) in map { out += string(k, tag: 0) + bytes(v, tag: 1) }
-        return out
-    }
-
-    static func mapStringString(_ map: [String: String], tag: Int) -> Data {
-        var out = head(8, tag: tag) + int(Int64(map.count), tag: 0)
-        for (k, v) in map { out += string(k, tag: 0) + string(v, tag: 1) }
-        return out
-    }
-
-    /// 解析一串 TARS 字段（到 struct end 或数据结束）。
-    static func parse(_ data: Data) -> [Int: Value]? {
-        var reader = Reader(bytes: [UInt8](data))
-        return reader.fields()
-    }
-
-    private struct Reader {
-        let bytes: [UInt8]
-        var pos = 0
-
-        mutating func fields() -> [Int: Value]? {
-            var result: [Int: Value] = [:]
-            while pos < bytes.count {
-                guard let (type, tag) = readHead() else { return nil }
-                if type == 11 { break }
-                guard let value = readValue(type: type) else { return nil }
-                result[tag] = value
-            }
-            return result
-        }
-
-        mutating func readHead() -> (UInt8, Int)? {
-            guard pos < bytes.count else { return nil }
-            let b = bytes[pos]; pos += 1
-            let type = b & 0x0F
-            var tag = Int(b >> 4)
-            if tag == 15 {
-                guard pos < bytes.count else { return nil }
-                tag = Int(bytes[pos]); pos += 1
-            }
-            return (type, tag)
-        }
-
-        mutating func take(_ count: Int) -> [UInt8]? {
-            guard count >= 0, pos + count <= bytes.count else { return nil }
-            defer { pos += count }
-            return Array(bytes[pos..<(pos + count)])
-        }
-
-        mutating func readIntBytes(_ count: Int) -> Int64? {
-            guard let raw = take(count) else { return nil }
-            var value: Int64 = raw.first.map { $0 & 0x80 != 0 ? -1 : 0 } ?? 0
-            for byte in raw { value = (value << 8) | Int64(byte) }
-            return value
-        }
-
-        mutating func readValue(type: UInt8) -> Value? {
-            switch type {
-            case 0: return readIntBytes(1).map(Value.int)
-            case 1: return readIntBytes(2).map(Value.int)
-            case 2: return readIntBytes(4).map(Value.int)
-            case 3: return readIntBytes(8).map(Value.int)
-            case 4: return take(4) == nil ? nil : .other
-            case 5: return take(8) == nil ? nil : .other
-            case 6, 7:
-                guard let len = type == 6 ? readIntBytes(1) : readIntBytes(4),
-                      let raw = take(Int(len)) else { return nil }
-                return .string(String(decoding: raw, as: UTF8.self))
-            case 8:
-                guard let (countType, countTag) = readHead(), countTag == 0,
-                      let count = readCount(type: countType) else { return nil }
-                var entries: [String: Value] = [:]
-                for _ in 0..<count {
-                    guard let (kt, _) = readHead(), let key = readValue(type: kt),
-                          case .string(let name) = key,
-                          let (vt, _) = readHead(), let value = readValue(type: vt)
-                    else { return nil }
-                    entries[name] = value
-                }
-                return .map(entries)
-            case 9:
-                guard let (countType, countTag) = readHead(), countTag == 0,
-                      let count = readCount(type: countType) else { return nil }
-                for _ in 0..<count {
-                    guard let (et, _) = readHead(), readValue(type: et) != nil else { return nil }
-                }
-                return .other
-            case 10:
-                return fields().map(Value.struct)
-            case 12:
-                return .int(0)
-            case 13:
-                guard let (elemType, _) = readHead(), elemType == 0,
-                      let (countType, countTag) = readHead(), countTag == 0,
-                      let count = readCount(type: countType),
-                      let raw = take(count) else { return nil }
-                return .bytes(Data(raw))
-            default:
-                return nil
-            }
-        }
-
-        /// map/list/simplelist 的元素个数（个数 head 的类型由调用方传入）。
-        mutating func readCount(type: UInt8) -> Int? {
-            guard let value = readValue(type: type),
-                  case .int(let count) = value, count >= 0 else { return nil }
-            return Int(count)
-        }
     }
 }
 
