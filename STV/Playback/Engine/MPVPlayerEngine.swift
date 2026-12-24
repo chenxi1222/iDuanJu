@@ -421,12 +421,18 @@ final class MPVMetalView: UIView {
         // Start as soon as there is something to show: standard 5s probe (finishes immediately on valid streams
         // while avoiding premature -17 errors on delayed keyframes), no initial cache pause, small stall refill.
         setOpt("demuxer-lavf-analyzeduration", "5")
-        setOpt("demuxer-lavf-o", "allowed_extensions=ALL")
+        // media-kit (SimpleLive/PureLive 同款 libmpv 配置) 对照：
+        // cache 显式开启、HLS 分片失败自动重试 5 次
+        // (seg_max_retry)、network-timeout 5 秒更快判定断线
+        // 并轮换下一条线路；cache-pause-wait 提到 3 秒，
+        // 直播卡顿时一次多攒缓冲，减少反复微卡。
+        setOpt("cache", "yes")
+        setOpt("demuxer-lavf-o", "allowed_extensions=ALL,seg_max_retry=5,strict=experimental")
         setOpt("cache-pause-initial", "no")
-        setOpt("cache-pause-wait", "1.5")
+        setOpt("cache-pause-wait", "3")
         setOpt("demuxer-readahead-secs", "30")
         setOpt("hls-bitrate", "max")
-        setOpt("network-timeout", "10")
+        setOpt("network-timeout", "5")
         setOpt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3")
         #if DEBUG
         setOpt("terminal", "no")
