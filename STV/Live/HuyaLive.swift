@@ -6,15 +6,10 @@ import Foundation
 /// `huya_site.dart`。以下接口于 2026-12-22 实测匿名可用（无需登录、
 /// 无需 Cookie），全部实时请求，不缓存分类与房间数据。
 ///
-/// 播放参考 June6699/dart_simple_live（汇流直播同为 libmpv 直连
-/// FLV，闭源无源码可对照）：多线路候选轮换，HLS TX 优先，
-/// FLV 线 wup TARS
-/// `getCdnTokenInfoEx` 换 sFlvToken（固定 pc_exe 身份）后按上游
-/// buildAntiCode 原样重签名，播放请求头只带 HYSDK UA。
-/// 2026-12-24 真机 MPV loading failed (-13)：此前混入 PureLive 的
-/// 随机 SDK 身份、fm 模板替换、丢 fm、多带 Origin/Referer、t 缺省
-/// 100 等变体，机房 IP 拉流正常但国内 CDN 节点校验更严被拒，
-/// 故全部回退上游原样。wup 失败时回退移动站 HLS antiCode。
+/// 播放（2026-12-24 真机多轮 MPV loading failed (-13) 后定版）：
+/// 直接用页面自带 sFlvUrl + sFlvAntiCode 原样直连 FLV（汇流直播
+/// 同款取法，闭源无地址可抄），上机前探 FLV 头只留能拉到的线；
+/// wup TARS 重签名 FLV 与移动站 HLS 作后续候选轮换。
 enum HuyaLive {
     private static let userAgent =
         "Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 " +
@@ -208,25 +203,29 @@ enum HuyaLive {
             }
         }
 
-        // 多线路候选（2026-12-24 真机 FLV TX 仍 MPV -13，机房与
-        // ffprobe 实测各线 FLV/HLS 均 200，属真机网络/节点差异）：
-        // 上游 SimpleLive/PureLive 返回全部线路由播放器逐条试，
-        // 这里等价实现为候选轮换——每次解析（自动失败重解析 /
-        // 手动点重试）取下一条：HLS TX（本地代理直连+AVPlayer，
-        // 探测播放列表与首分片）→ FLV TX/HS/AL（上游原样 http
-        // 基址，不再改 https）→ 其余探测通过的 HLS 线。
+        // 多线路候选（2026-12-24 真机仍 MPV -13，用户要求直接用
+        // 汇流直播同款地址）：汇流闭源无地址可抄，其等价做法就是
+        // 页面自带的 sFlvUrl + sFlvAntiCode 原样直连、不再 wup
+        // 重签名（实测 TX 页内 antiCode FLV 200 且 FLV 头正常）。
+        // 每次解析（自动失败重解析 / 手动点重试）轮换下一条：
+        // 页内 FLV TX/HS/AL（上机前并发探 FLV 头，只留真能拉到
+        // 的线，探测与播放同一 UA/Referer）→ wup 重签名 FLV →
+        // 探测通过的 HLS。HLS 不再排第一：走本地代理时 AVPlayer
+        // 与 MPV 各失败一次才换线，白烧失败次数。
         let ordered = lines.sorted { cdnRank(liveStr($0["sCdnType"])) < cdnRank(liveStr($1["sCdnType"])) }
         let presenterUid = channelId(html, key: "lChannelId") ?? channelId(html, key: "lSubChannelId") ?? 0
 
         var candidates: [LivePlayStream] = []
-        var extraHLS: [LivePlayStream] = []
-        for line in ordered {
-            let cdn = liveStr(line["sCdnType"]).uppercased()
-            guard let playURL = hlsURL(line: line, bitRate: bitRate),
-                  await probePlaylistAndSegment(playURL) else { continue }
-            let stream = LivePlayStream(url: playURL, headers: mobileHeaders,
-                                        qualityName: "\(qualityName) · \(cdn) HLS")
-            if cdn == "TX" { candidates.append(stream) } else { extraHLS.append(stream) }
+        let pageFLV: [(cdn: String, url: URL)] = ordered.compactMap { line in
+            pageFlvURL(line: line, bitRate: bitRate).map {
+                (liveStr(line["sCdnType"]).uppercased(), $0)
+            }
+        }
+        let probeOK = await probeFLVHeads(pageFLV.map(\.url), headers: mobileHeaders)
+        for (index, item) in pageFLV.enumerated() where probeOK.contains(index) {
+            candidates.append(LivePlayStream(
+                url: item.url, headers: mobileHeaders,
+                qualityName: "\(qualityName) · \(item.cdn) FLV"))
         }
         if presenterUid > 0 {
             for line in ordered where !liveStr(line["sFlvUrl"]).isEmpty {
@@ -235,11 +234,18 @@ enum HuyaLive {
                     candidates.append(LivePlayStream(
                         url: flv,
                         headers: ["User-Agent": hysdkUA],
-                        qualityName: "\(qualityName) · \(cdn) FLV"))
+                        qualityName: "\(qualityName) · \(cdn) FLV·重签"))
                 }
             }
         }
-        candidates += extraHLS
+        for line in ordered {
+            let cdn = liveStr(line["sCdnType"]).uppercased()
+            guard let playURL = hlsURL(line: line, bitRate: bitRate),
+                  await probePlaylistAndSegment(playURL) else { continue }
+            candidates.append(LivePlayStream(
+                url: playURL, headers: mobileHeaders,
+                qualityName: "\(qualityName) · \(cdn) HLS"))
+        }
         if !candidates.isEmpty {
             let index = nextCandidateIndex(roomId: roomId, count: candidates.count)
             return candidates[index]
@@ -255,7 +261,7 @@ enum HuyaLive {
     }
 
     /// 同一房间连续解析时轮换候选线路（自动切线/手动重试）；
-    /// 间隔超过 10 分钟视为重新进入，从第一条（HLS TX）开始。
+    /// 间隔超过 10 分钟视为重新进入，从第一条（页内 FLV TX）开始。
     private static var candidateAttempts: [String: (count: Int, at: Date)] = [:]
     private static func nextCandidateIndex(roomId: String, count: Int) -> Int {
         let now = Date()
@@ -292,6 +298,52 @@ enum HuyaLive {
         var urlString = "\(base)/\(streamName).flv?\(antiCode)&codec=264"
         if bitRate > 0 { urlString += "&ratio=\(bitRate)" }
         return URL(string: urlString)
+    }
+
+    /// 页面自带地址原样直连：{sFlvUrl}/{sStreamName}.flv?{sFlvAntiCode}
+    /// &codec=264[&ratio=]，不重签名（汇流直播同款取法）。
+    private static func pageFlvURL(line: [String: Any], bitRate: Int64) -> URL? {
+        let streamName = liveStr(line["sStreamName"])
+        var base = liveStr(line["sFlvUrl"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        var antiCode = liveStr(line["sFlvAntiCode"])
+        if streamName.isEmpty || base.isEmpty || antiCode.isEmpty { return nil }
+        if base.hasPrefix("//") { base = "http:" + base }
+        while base.hasSuffix("/") { base = String(base.dropLast()) }
+        while antiCode.hasPrefix("?") || antiCode.hasPrefix("&") {
+            antiCode = String(antiCode.dropFirst())
+        }
+        var urlString = "\(base)/\(streamName).flv?\(antiCode)&codec=264"
+        if bitRate > 0 { urlString += "&ratio=\(bitRate)" }
+        return URL(string: urlString)
+    }
+
+    /// 并发探各线 FLV 头（只读前 3 字节即断开），返回能拉到的下标。
+    /// 探测头与播放头一致，避免探通了播放却被 CDN 按 UA 拒绝。
+    private static func probeFLVHeads(_ urls: [URL], headers: [String: String]) async -> Set<Int> {
+        await withTaskGroup(of: (Int, Bool).self) { group in
+            for (index, url) in urls.enumerated() {
+                group.addTask { (index, await probeFLVHead(url, headers: headers)) }
+            }
+            var ok = Set<Int>()
+            for await (index, passed) in group where passed { ok.insert(index) }
+            return ok
+        }
+    }
+
+    private static func probeFLVHead(_ url: URL, headers: [String: String]) async -> Bool {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        guard let (bytes, response) = try? await URLSession.shared.bytes(for: req),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        var head: [UInt8] = []
+        do {
+            for try await byte in bytes {
+                head.append(byte)
+                if head.count >= 3 { break }
+            }
+        } catch { return false }
+        return head == [0x46, 0x4C, 0x56] // "FLV"
     }
 
     /// 上游 buildAntiCode 原样移植：fm 解码取 `_` 前段作 secretPrefix，
