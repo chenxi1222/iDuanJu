@@ -229,6 +229,12 @@ enum DouyuLive {
     static func playStream(roomId: String) async throws -> LivePlayStream {
         let rid = roomId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rid.isEmpty else { throw LivePlatformError("斗鱼房间号无效") }
+        // 服务端中转优先（py 中转部署在美国 VPS）：直连斗鱼
+        // FLV 真机花屏卡顿，中转做 FLV 预取/无缝续播/卡顿换线。
+        // 中转失败自动回退下面的直连取流。
+        if let relayed = try? await relayStream(roomId: rid) {
+            return relayed
+        }
         let did = deviceId()
         let headers = roomHeaders(roomId: rid, did: did)
         let playURL = "https://www.douyu.com/lapi/live/getH5Play/\(LiveHTTP.enc(rid))"
@@ -315,6 +321,29 @@ enum DouyuLive {
         }
         if let lastError { throw lastError }
         throw LivePlatformError("斗鱼取流失败，房间可能未开播")
+    }
+
+    private static func relayStream(roomId rid: String) async throws -> LivePlayStream {
+        let rate = sessionQualityRate ?? "3"
+        let tiers: [(rate: String, name: String)] = [
+            ("0", "原画"), ("4", "蓝光"), ("3", "超清"), ("2", "高清"),
+        ]
+        await MainActor.run {
+            LiveQualityCenter.shared.publish(
+                roomId: rid,
+                options: tiers.map { LiveQualityOption(id: $0.rate, name: $0.name, detail: "") },
+                selectedId: rate)
+        }
+        let json = try await LiveHTTP.json(
+            url: "https://douyu.weidc.cc.cd/start?room=\(LiveHTTP.enc(rid))&rate=\(rate)",
+            headers: ["X-STV-Relay": "douyu"])
+        let urlString = liveStr(json["url"])
+        guard let url = URL(string: urlString), url.host == "douyu.weidc.cc.cd" else {
+            throw LivePlatformError("斗鱼中转未返回播放地址")
+        }
+        let name = tiers.first(where: { $0.rate == rate })?.name ?? "超清"
+        return LivePlayStream(url: url, headers: ["X-STV-Relay": "douyu"],
+                              qualityName: "\(name) · 中转")
     }
 
     private static func fetchPlayData(
