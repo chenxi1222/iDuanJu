@@ -21,10 +21,12 @@ struct LiveChannel: Identifiable, Hashable {
 /// actually open and silently drops the rest: non-https, non-443 ports,
 /// credentials in the URL, and signed/expiring query parameters.
 enum LivePlaylist {
-    /// The sole 电视直播 subscription: 央视频 (64 路央视+卫视)
-    /// self-hosted on the user's US VPS (ysp-live, 1080p) behind
-    /// Cloudflare Tunnel. Verified playable from the US datacenter IP
-    /// 2026-12-24 (CCTV-1 segment ~7.9 Mbps).
+    /// The sole 电视直播 subscription: 央视频 (64 路央视+卫视).
+    /// Signing/playlist self-hosted on the user's domestic server
+    /// (ysp-live, 1080p) behind Cloudflare Tunnel; segment URLs in
+    /// each channel playlist point straight at the CCTV CDN, so the
+    /// phone pulls TS directly (verified not IP-bound 2026-12-24).
+    /// The former US-VPS relay source is removed.
     static let yspURL = "https://ysp.weidc.cc.cd/all.m3u"
     static let defaultURLs = [yspURL]
     private static let requiredIndices = [0]
@@ -249,19 +251,21 @@ enum LivePlaylist {
     static let refreshInterval: TimeInterval = 6 * 60 * 60
     private static let lastRefreshKey = "stv.live.playlistLastRefresh"
 
-    /// YSP-only cache file. The distinct name (plus legacy cleanup below)
-    /// prevents an upgraded install from resurrecting channels cached
-    /// from the removed subscriptions.
+    /// Domestic-YSP-only cache file. The distinct name (plus legacy
+    /// cleanup below) prevents an upgraded install from resurrecting
+    /// channels cached from the removed subscriptions, including the
+    /// former US-VPS relay playlist.
     private static func cacheURL(for index: Int) -> URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("live-playlist-ysp-cache.m3u")
+            .appendingPathComponent("live-playlist-ysp-cn-cache.m3u")
     }
 
     private static func removeLegacyCaches() {
         guard let dir = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
         for name in ["live-playlist-cache.m3u", "live-playlist-cache-2.m3u",
-                     "live-playlist-cache-3.m3u", "live-playlist-cache-4.m3u"] {
+                     "live-playlist-cache-3.m3u", "live-playlist-cache-4.m3u",
+                     "live-playlist-ysp-cache.m3u"] {
             try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
         }
     }
