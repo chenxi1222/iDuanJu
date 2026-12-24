@@ -2,7 +2,7 @@ import SwiftUI
 import BackgroundTasks
 
 /// One playable channel parsed from an extended-M3U playlist.
-/// `url`/`headers` are the channel's only line (yang-1989 playlist).
+/// `url`/`headers` are the channel's only line (央视频 playlist).
 struct LiveChannel: Identifiable, Hashable {
     let index: Int
     let name: String
@@ -21,27 +21,13 @@ struct LiveChannel: Identifiable, Hashable {
 /// actually open and silently drops the rest: non-https, non-443 ports,
 /// credentials in the URL, and signed/expiring query parameters.
 enum LivePlaylist {
-    static let defaultURL = "https://iptv.yang-1989.xyz/playlist.m3u"
-    /// Second subscription (522 platform-live channels: 虎牙/斗鱼/抖音/
-    /// 哔哩/歪歪/Twitch/SOOP…), merged into 电视直播 at the user's request
-    /// even though those platforms also have their own tabs.
-    static let extraURL = "https://live.yang-1989.eu.org/Live.m3u"
-    /// Backup subscription: Pixman (4GTV, 143 台湾频道) self-hosted on the
-    /// user's domestic Tencent Cloud box. Optional source — it must never
-    /// block refresh or count towards cache completeness (the box is a
-    /// free trial expiring ~2027-01-22, and its port may be closed).
-    /// Note the litv segment CDN only resolves in Taiwan, so playback
-    /// generally needs a 台湾/香港 proxy node; the list itself is backup.
-    static let pixmanURL = "http://119.91.32.82:5000/4gtv.m3u"
-    /// 央视频 (64 路央视+卫视) self-hosted on the user's US VPS
-    /// (ysp-live, 1080p) behind Cloudflare Tunnel. Optional source like
-    /// Pixman — best-effort only, never gates refresh. Verified playable
-    /// from the US datacenter IP 2026-12-24 (CCTV-1 segment ~7.9 Mbps).
+    /// The sole 电视直播 subscription: 央视频 (64 路央视+卫视)
+    /// self-hosted on the user's US VPS (ysp-live, 1080p) behind
+    /// Cloudflare Tunnel. Verified playable from the US datacenter IP
+    /// 2026-12-24 (CCTV-1 segment ~7.9 Mbps).
     static let yspURL = "https://ysp.weidc.cc.cd/all.m3u"
-    static let defaultURLs = [defaultURL, extraURL, pixmanURL, yspURL]
-    /// Indices of the required subscriptions (yang ×2). The Pixman backup
-    /// (index 2) and 央视频 (index 3) are best-effort only.
-    private static let requiredIndices = [0, 1]
+    static let defaultURLs = [yspURL]
+    private static let requiredIndices = [0]
 
     private static let signedKeys: Set<String> = [
         "sign", "signature", "sig", "token", "access_token", "auth", "auth_key",
@@ -74,17 +60,14 @@ enum LivePlaylist {
         raw.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "+" }
     }
 
-    /// 中间分类 (region) for a playlist group, e.g. yang 清单的
-    /// 中國/咪視 -> 国内, 香港/台灣 -> 港台. Unknown groups land in 其他
-    /// so a future playlist with 国外/海外 groups maps without code changes.
+    /// 中间分类 (region) for a playlist group. The 央视频 groups
+    /// (央视/卫视) map to 国内; unknown groups land in 其他.
     static func region(forGroup group: String) -> String {
         let g = group.lowercased()
         let hkTw = ["香港", "澳門", "澳门", "台灣", "台湾", "港台", "hongkong", "taiwan", "macau"]
         if hkTw.contains(where: { g.contains($0) }) { return "港台" }
         let domestic = ["中國", "中国", "央视", "央視", "卫视", "衛視", "咪視", "咪视",
-                        "地方", "省份", "cctv", "cgtn",
-                        // Second playlist's platform groups (虎牙「娱乐」etc.).
-                        "虎牙", "斗鱼", "抖音", "哔哩", "歪歪", "游戏"]
+                        "地方", "省份", "cctv", "cgtn"]
         if domestic.contains(where: { g.contains($0) }) { return "国内" }
         let foreign = ["国外", "國外", "海外", "国际", "國際", "美国", "美國", "英国", "英國",
                        "twitch", "soop",
@@ -218,9 +201,7 @@ enum LivePlaylist {
 
     static func fetchText(_ urlString: String) async throws -> String {
         guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
-              url.scheme?.lowercased() == "https"
-                // Sole http exception: the self-hosted Pixman backup list.
-                || urlString == pixmanURL else {
+              url.scheme?.lowercased() == "https" else {
             throw LivePlaylistError.badURL
         }
         var req = URLRequest(url: url)
@@ -240,9 +221,7 @@ enum LivePlaylist {
         parse(try await fetchText(urlString), baseURL: URL(string: urlString))
     }
 
-    /// Merge playlists in order, dropping duplicate stream URLs (the two
-    /// yang lists share the 温馨提示 entries, and the second list repeats
-    /// its announcement URL). Same channel on a different URL is a
+    /// Drop duplicate stream URLs. Same channel on a different URL is a
     /// different line and is kept. Indices are reassigned.
     static func merged(_ lists: [[LiveChannel]]) -> [LiveChannel] {
         var seen = Set<String>()
@@ -257,35 +236,34 @@ enum LivePlaylist {
         return out
     }
 
-    /// Bundled merged snapshot of both yang playlists (128 + 522 channels,
-    /// deduped). The online addresses sit behind Cloudflare and 403
-    /// datacenter IPs, so the bundled file is the reliable source; online
-    /// refresh is best-effort.
-    static func bundled() -> [LiveChannel] {
-        guard let url = Bundle.main.url(forResource: "live-playlist", withExtension: "m3u"),
-              let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-        return merged([parse(text, baseURL: URL(string: defaultURL))])
-    }
-
     // MARK: - 定时后台刷新订阅
     //
-    // The yang playlist is a subscription: refresh it every 6 hours without
+    // The 央视频 playlist is a subscription: refresh it every 6 hours without
     // the user pulling to refresh. Three triggers share `refreshIfStale()`:
     // an hourly check while the app runs (直播页), returning to foreground,
     // and a BGAppRefreshTask while the app is closed (system-scheduled, so
     // the exact time is up to iOS). A successful fetch is cached on disk;
-    // failures keep the last good cache, then the bundled copy.
+    // failures keep the last good cache.
 
     static let backgroundTaskID = "com.local.STV.live-playlist-refresh"
     static let refreshInterval: TimeInterval = 6 * 60 * 60
     private static let lastRefreshKey = "stv.live.playlistLastRefresh"
 
-    /// One cache file per subscription, so a source that fails to refresh
-    /// keeps its own last good copy instead of dropping out of the merge.
+    /// YSP-only cache file. The distinct name (plus legacy cleanup below)
+    /// prevents an upgraded install from resurrecting channels cached
+    /// from the removed subscriptions.
     private static func cacheURL(for index: Int) -> URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent(index == 0 ? "live-playlist-cache.m3u"
-                                               : "live-playlist-cache-\(index + 1).m3u")
+            .appendingPathComponent("live-playlist-ysp-cache.m3u")
+    }
+
+    private static func removeLegacyCaches() {
+        guard let dir = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        for name in ["live-playlist-cache.m3u", "live-playlist-cache-2.m3u",
+                     "live-playlist-cache-3.m3u", "live-playlist-cache-4.m3u"] {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
+        }
     }
 
     private static var isStale: Bool {
@@ -293,18 +271,10 @@ enum LivePlaylist {
         return last <= 0 || Date().timeIntervalSince1970 - last >= refreshInterval
     }
 
-    /// Parse one subscription's text; Pixman/央视频 groups get a prefix so
-    /// their generic chips don't mix with the yang groups.
+    /// Parse the 央视频 subscription; groups keep their 央视频· prefix.
     private static func channels(from text: String, index: Int) -> [LiveChannel] {
-        let parsed = parse(text, baseURL: URL(string: defaultURLs[index]))
-        let prefix: String
-        switch index {
-        case 2: prefix = "Pixman·"
-        case 3: prefix = "央视频·"
-        default: return parsed
-        }
-        return parsed.map {
-            LiveChannel(index: $0.index, name: $0.name, group: "\(prefix)\($0.group)",
+        parse(text, baseURL: URL(string: defaultURLs[index])).map {
+            LiveChannel(index: $0.index, name: $0.name, group: "央视频·\($0.group)",
                         logo: $0.logo, tvgName: $0.tvgName, url: $0.url, headers: $0.headers)
         }
     }
@@ -317,12 +287,11 @@ enum LivePlaylist {
 
     /// Last successfully fetched playlists from disk, merged + deduped.
     static func cached() -> [LiveChannel] {
-        merged(defaultURLs.indices.map { cachedChannels(for: $0) })
+        removeLegacyCaches()
+        return merged(defaultURLs.indices.map { cachedChannels(for: $0) })
     }
 
-    /// True when every required subscription has a cached copy. An old
-    /// install may only have the first list cached; that must not count
-    /// as fresh. The Pixman backup never counts (best-effort only).
+    /// True when the 央视频 subscription has a cached copy.
     private static var cacheComplete: Bool {
         requiredIndices.allSatisfy { !cachedChannels(for: $0).isEmpty }
     }
@@ -334,45 +303,18 @@ enum LivePlaylist {
         try? text.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    /// Fetch + cache all subscriptions now (concurrently) and return the
-    /// merged, deduped channels. A source that fails falls back to its
-    /// cache, then to the bundled snapshot, so one dead list never halves
-    /// the channel list. Nil only when nothing could be fetched at all.
+    /// Fetch + cache the 央视频 subscription now. A failed fetch falls
+    /// back to its last good cache; nil only when nothing could be
+    /// fetched and no cache exists.
     @discardableResult
     static func refreshNow() async -> [LiveChannel]? {
-        async let first = try? fetchText(defaultURLs[0])
-        async let second = try? fetchText(defaultURLs[1])
-        async let third = try? fetchText(defaultURLs[2])
-        async let fourth = try? fetchText(defaultURLs[3])
-        let texts = [await first, await second, await third, await fourth]
-        var lists: [[LiveChannel]] = []
-        var fetchedAny = false
-        for (index, text) in texts.enumerated() {
-            if let text {
-                let channels = channels(from: text, index: index)
-                if !channels.isEmpty {
-                    saveCache(text, for: index)
-                    lists.append(channels)
-                    fetchedAny = true
-                    continue
-                }
-            }
-            let cache = cachedChannels(for: index)
-            lists.append(cache)
-        }
-        guard fetchedAny else { return nil }
-        // Only the required yang lists gate the 6-hour timer; a dead
-        // Pixman backup must not force a refresh on every launch.
-        if requiredIndices.allSatisfy({ texts[$0] != nil }) {
-            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastRefreshKey)
-        }
-        // Bundled snapshot only as filler when a source failed with no
-        // cache; appending it always would resurrect removed channels.
-        // Dedup keeps the fresh entries first.
-        if requiredIndices.contains(where: { lists[$0].isEmpty }) {
-            return merged(lists + [bundled()])
-        }
-        return merged(lists)
+        removeLegacyCaches()
+        guard let text = try? await fetchText(yspURL) else { return nil }
+        let channels = channels(from: text, index: 0)
+        guard !channels.isEmpty else { return nil }
+        saveCache(text, for: 0)
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastRefreshKey)
+        return merged([channels])
     }
 
     /// Refresh only when the cache is older than `refreshInterval`.
@@ -390,12 +332,12 @@ enum LivePlaylist {
     }
 
     /// Fresh cache first; online fetch when stale (or forced by pull-to-
-    /// refresh); stale cache, then bundled copy, when the fetch fails.
+    /// refresh); stale cache when the fetch fails.
     static func loadChannels(force: Bool = false) async -> [LiveChannel] {
         let cache = cached()
         if !force, !cache.isEmpty, !isStale, cacheComplete { return cache }
         if let online = await refreshNow() { return online }
-        return cache.isEmpty ? bundled() : cache
+        return cache
     }
 }
 
@@ -433,12 +375,8 @@ struct LiveHomeView: View {
     /// unlike dart_simple_live which keys favorites by line URL).
     @State private var favorites: Set<String> = []
     @State private var showFavoritesOnly = false
-    // No channel probing: the yang relay enforces a single concurrent
-    // stream per IP and serves a 「请勿多开，保持唯一」 slate to extra
-    // opens. Range-GETting every channel URL for a status dot counted as
-    // opening 128 streams, and the still-running probe overlapped the
-    // tapped channel's playback, so the player showed that slate.
-    // Never request a channel's stream URL except to play it.
+    // No channel probing: never request a channel's stream URL except
+    // to play it.
 
     private static let favoritesKey = "stv.live.favoriteChannels"
 
@@ -601,7 +539,7 @@ struct LiveHomeView: View {
                 .padding(.horizontal, 14).frame(height: 42).contentShape(Capsule())
                 .ymControlSurface(Capsule(style: .continuous), floating: true)
                 if section == .tv {
-                // 手动刷新按钮: force-refetch both subscriptions now,
+                // 手动刷新按钮: force-refetch the subscription now,
                 // bypassing the 6-hour cache (same as pull-to-refresh).
                 Button { Task { await load(force: true) } } label: {
                     Group {
@@ -739,12 +677,12 @@ struct LiveHomeView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("https://iptv.yang-1989.xyz/epg.xml.gz", text: $draftEPGURL)
+                    TextField(LiveEPG.defaultURL, text: $draftEPGURL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } header: { Text("节目单（EPG）") } footer: {
-                    Text("XMLTV 节目单，频道列表与播放器节目单页显示。默认合并两个节目单源。")
+                    Text("XMLTV 节目单，频道列表与播放器节目单页显示。默认使用央视频清单自带节目单。")
                 }
             }
             .navigationTitle("直播设置")

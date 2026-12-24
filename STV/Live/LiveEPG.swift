@@ -1,10 +1,8 @@
 import Foundation
 import Compression
 
-/// XMLTV programme guide for 电视直播. Default is the yang-1989
-/// playlist's own x-tvg-url (epg.xml.gz); epg.112114.xyz +
-/// epg.51zmt.top merge in only as fallback fill for missing channels
-/// (yang host is behind Cloudflare and 403s some networks).
+/// XMLTV programme guide for 电视直播. Default is the 央视频
+/// playlist's own x-tvg-url.
 struct LiveProgramme: Hashable {
     let start: Date
     let stop: Date
@@ -12,9 +10,7 @@ struct LiveProgramme: Hashable {
 }
 
 enum LiveEPG {
-    static let defaultURL = "https://iptv.yang-1989.xyz/epg.xml.gz"
-    static let fallbackURL = "https://epg.112114.xyz/pp.xml.gz"
-    static let supplementURL = "http://epg.51zmt.top:8000/e.xml"
+    static let defaultURL = "https://epg.zsdc.eu.org/t.xml.gz"
     static let urlDefaultsKey = "stv.live.epgURL"
 
     /// Normalized channel key for matching playlist names to EPG names:
@@ -29,18 +25,13 @@ enum LiveEPG {
 
     static func fetch(_ urlString: String) async -> [String: [LiveProgramme]] {
         var raw = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Old stored defaults (aptv / 112114) now map to the yang guide.
-        if raw.isEmpty || raw.contains("epg.aptv.app") || raw.contains("epg.112114.xyz") {
+        // Stored defaults from removed sources map to the 央视频 guide.
+        if raw.isEmpty || raw.contains("yang-1989") || raw.contains("epg.aptv.app")
+            || raw.contains("epg.112114.xyz") || raw.contains("epg.51zmt.top") {
             raw = defaultURL
         }
-        var candidates = [raw]
-        if raw != defaultURL { candidates.append(defaultURL) }
-        candidates.append(fallbackURL)
-        candidates.append(supplementURL)
-        // Merge sources: first source wins per channel, later sources
-        // only fill channels the earlier ones lack (e.g. CCTV1).
         var merged: [String: [LiveProgramme]] = [:]
-        for candidate in candidates {
+        for candidate in [raw] {
             guard let url = URL(string: candidate),
                   ["https", "http"].contains(url.scheme ?? "") else { continue }
             var req = URLRequest(url: url)
