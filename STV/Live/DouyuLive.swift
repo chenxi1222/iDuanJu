@@ -232,11 +232,8 @@ enum DouyuLive {
         // 服务端中转优先（py 中转部署在美国 VPS）：直连斗鱼
         // FLV 真机花屏卡顿，中转做 FLV 预取/无缝续播/卡顿换线。
         // 中转失败自动回退下面的直连取流。
-        do {
-            return try await relayStream(roomId: rid)
-        } catch {
-            // 诊断期不静默回退：把中转失败原因显示出来。
-            throw LivePlatformError("斗鱼中转失败：\(error.localizedDescription)")
+        if let relayed = try? await relayStream(roomId: rid) {
+            return relayed
         }
         let did = deviceId()
         let headers = roomHeaders(roomId: rid, did: did)
