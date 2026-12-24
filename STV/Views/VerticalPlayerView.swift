@@ -1256,16 +1256,22 @@ struct PlayerScreen: View {
     }
 
     /// 斗鱼画质档（当前房间的 multirates）；其他平台/电视为空。
-    private var douyuQualities: [LiveQualityOption] {
+    private var douyuRoomId: String? {
         guard Self.livePlatform(seriesId: series.seriesId) == .douyu,
-              let i = co.current, co.episodes.indices.contains(i),
-              liveQuality.roomId == co.episodes[i].vid
-        else { return [] }
-        return liveQuality.options
+              let i = co.current, co.episodes.indices.contains(i)
+        else { return nil }
+        return co.episodes[i].vid
+    }
+
+    private var douyuQualities: [LiveQualityOption] {
+        guard let rid = douyuRoomId else { return [] }
+        return liveQuality.options(for: rid)
     }
 
     private var douyuQualityName: String? {
-        douyuQualities.first(where: { $0.id == liveQuality.selectedId })?.name
+        guard let rid = douyuRoomId else { return nil }
+        return douyuQualities.first(
+            where: { $0.id == liveQuality.selectedId(for: rid) })?.name
     }
 
     /// The bottom actions, one list for both orientations and every kind of source.
@@ -1407,7 +1413,7 @@ struct PlayerScreen: View {
                                lines: co.lines, lineIndex: co.lineIndex,
                                onLine: { idx in co.selectLine(idx); closePanel() },
                                liveQualities: douyuQualities,
-                               liveQualitySelectedId: liveQuality.selectedId,
+                               liveQualitySelectedId: douyuRoomId.map { liveQuality.selectedId(for: $0) } ?? "",
                                onPickLiveQuality: { q in
                                    DouyuLive.setSessionQuality(rate: q.id)
                                    co.reopenCurrentStream()

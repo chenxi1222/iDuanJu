@@ -66,21 +66,27 @@ struct LiveQualityOption: Identifiable, Hashable {
     let detail: String
 }
 
-/// Quality tiers of the room currently resolving, published by the
-/// platform client so the player chrome can offer manual switching
-/// without threading options through the single-source resolver.
-/// Keyed by room id: stale options from another room never show.
+/// Quality tiers per room, published by the platform client so the
+/// player chrome can offer manual switching without threading
+/// options through the single-source resolver. Stored per room id:
+/// the coordinator preloads the neighbouring room, and its resolve
+/// must not overwrite the room on screen (that left the quality
+/// panel empty). Only the current room's tiers ever show.
 @MainActor
 final class LiveQualityCenter: ObservableObject {
     static let shared = LiveQualityCenter()
-    @Published private(set) var roomId = ""
-    @Published private(set) var options: [LiveQualityOption] = []
-    @Published private(set) var selectedId = ""
+    @Published private(set) var byRoom: [String: (options: [LiveQualityOption], selectedId: String)] = [:]
 
     func publish(roomId: String, options: [LiveQualityOption], selectedId: String) {
-        self.roomId = roomId
-        self.options = options
-        self.selectedId = selectedId
+        byRoom[roomId] = (options, selectedId)
+    }
+
+    func options(for roomId: String) -> [LiveQualityOption] {
+        byRoom[roomId]?.options ?? []
+    }
+
+    func selectedId(for roomId: String) -> String {
+        byRoom[roomId]?.selectedId ?? ""
     }
 }
 

@@ -853,6 +853,15 @@ final class MPVMetalView: UIView {
                                     Self.liveBuffering ? "yes" : "no")
         _ = mpv_set_property_string(handle, "cache-pause-wait",
                                     Self.liveBuffering ? "2" : "3")
+        // Live FLV must not reconnect inside the demuxer: lavf splices
+        // the fresh stream (mid-GOP, jumped timestamps) into the old
+        // one, which shows as 花屏 + half frame rate until the next
+        // keyframe. A dropped live connection should fail fast so
+        // the coordinator re-resolves a clean stream instead.
+        _ = mpv_set_property_string(handle, "stream-lavf-o",
+                                    Self.liveBuffering
+                                        ? ""
+                                        : "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3")
         // Always ensure video track is enabled on load (never inherit a stale `vid="no"` from background teardown/stop).
         let isBg = UIApplication.shared.applicationState == .background
         if !isBg {
