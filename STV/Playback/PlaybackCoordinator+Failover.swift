@@ -419,7 +419,7 @@ extension PlaybackCoordinator {
                 // Tell the core what a nameless address carries (the panel keeps comparing the untouched `chosen`).
                 var opened = chosen[i]
                 if case .remote(let u, _) = src, MediaContainer.of(u, stream: opened) == .unknown, let mime = container.mime { opened?.format = mime }
-                if next.kind == .mpv { MPVPlayerEngine.loadTimeout = hasAlternative(i, src: src) ? (series.source.isDynamic ? patience : 10) : 25 }
+                if next.kind == .mpv { MPVPlayerEngine.loadTimeout = hasAlternative(i, src: src) ? (series.source.isDynamic || isLive ? patience : 10) : 25 }
                 do {
                     try await next.load(src, stream: opened, start: start, title: title)
                 } catch is CancellationError {
@@ -481,7 +481,11 @@ extension PlaybackCoordinator {
     }
 
     /// Seconds to the first frame. Short for dynamic short-drama/TVBox sources; long-video overseas CDNs get 15 s.
-    var patience: Double { isLive ? 6 : (series.source.isLongVideo ? 15 : (series.source.isDynamic ? 8 : 15)) }
+    /// Live TV also gets 15 s: self-hosted sources (央视频 on the US VPS) cold-start
+    /// the channel session upstream (playlist alone 3-5 s from the phone, plus a
+    /// ~2 MB first segment), so 6 s killed AVPlayer before the first frame and
+    /// the MPV retry then timed out the same way — the channel never played.
+    var patience: Double { isLive ? 15 : (series.source.isLongVideo ? 15 : (series.source.isDynamic ? 8 : 15)) }
 
     /// No frame after a while: move on instead of leaving a spinner. A user pause, an interruption or background time never
     /// counts as a stall.
