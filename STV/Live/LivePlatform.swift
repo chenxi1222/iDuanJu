@@ -10,7 +10,7 @@ import Combine
 /// (signed play URLs expire in minutes, so they are resolved on tap).
 
 enum LivePlatformKind: String, CaseIterable, Identifiable {
-    case douyu, huya, kuaishou, bilibili
+    case douyu, huya, kuaishou, bilibili, douyin
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -18,6 +18,7 @@ enum LivePlatformKind: String, CaseIterable, Identifiable {
         case .huya: return "虎牙"
         case .kuaishou: return "快手"
         case .bilibili: return "哔哩哔哩"
+        case .douyin: return "抖音"
         }
     }
 }

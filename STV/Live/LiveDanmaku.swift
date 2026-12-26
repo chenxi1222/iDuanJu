@@ -42,6 +42,10 @@ enum LiveDanmaku {
         case .huya: return HuyaDanmaku.start(roomId: roomId, onMessage: onMessage, onStatus: onStatus)
         case .kuaishou: return KuaishouDanmaku.start(roomId: roomId, onMessage: onMessage, onStatus: onStatus)
         case .bilibili: return BilibiliDanmaku.start(roomId: roomId, onMessage: onMessage, onStatus: onStatus)
+        case .douyin:
+            // 抖音暂无弹幕（参考实现也没有现成路径）。
+            onStatus("抖音暂不支持弹幕")
+            return LiveDanmakuConnection {}
         }
     }
 }

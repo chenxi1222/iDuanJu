@@ -382,7 +382,7 @@ struct LiveHomeView: View {
     private static let favoritesKey = "stv.live.favoriteChannels"
 
     enum LiveSection: String, CaseIterable, Identifiable {
-        case tv, douyu, huya, kuaishou, bilibili
+        case tv, douyu, huya, kuaishou, bilibili, douyin
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -391,6 +391,7 @@ struct LiveHomeView: View {
             case .huya: return "虎牙"
             case .kuaishou: return "快手"
             case .bilibili: return "哔哩哔哩"
+            case .douyin: return "抖音"
             }
         }
         var platform: LivePlatformKind? { LivePlatformKind(rawValue: rawValue) }
@@ -401,6 +402,7 @@ struct LiveHomeView: View {
             case .huya: return "pawprint.fill"
             case .kuaishou: return "bolt.fill"
             case .bilibili: return "play.rectangle.fill"
+            case .douyin: return "music.note"
             }
         }
     }

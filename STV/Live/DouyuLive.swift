@@ -229,9 +229,13 @@ enum DouyuLive {
     static func playStream(roomId: String) async throws -> LivePlayStream {
         let rid = roomId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rid.isEmpty else { throw LivePlatformError("斗鱼房间号无效") }
-        // 服务端中转优先（py 中转部署在美国 VPS）：直连斗鱼
-        // FLV 真机花屏卡顿，中转做 FLV 预取/无缝续播/卡顿换线。
-        // 中转失败自动回退下面的直连取流。
+        // 本地签名直连优先（getEncryption + getH5PlayV1，
+        // 参考 live-a3r / pure_live）：失败回退美国 VPS 中转
+        // （中转真机验证不卡，保留兜底），再失败走下面旧
+        // JS 签名直连。
+        if let local = try? await localSignedStream(roomId: rid) {
+            return local
+        }
         if let relayed = try? await relayStream(roomId: rid) {
             return relayed
         }
@@ -321,6 +325,187 @@ enum DouyuLive {
         }
         if let lastError { throw lastError }
         throw LivePlatformError("斗鱼取流失败，房间可能未开播")
+    }
+
+
+    // MARK: - 本地签名直连（getEncryption + getH5PlayV1）
+
+    /// 随机访客 did（30 hex + "01"，与参考实现同形），
+    /// 一次取流内固定，媒体请求带同一 did Cookie。
+    private static func makeDid() -> String {
+        let hex = Array("0123456789abcdef")
+        return String((0..<30).map { _ in hex.randomElement()! }) + "01"
+    }
+
+    private static func localSignedStream(roomId rid: String) async throws -> LivePlayStream {
+        // betard 取真实房号并校验开播；失败不阻断取流。
+        var realRid = rid
+        var did = makeDid()
+        if let info = try? await LiveHTTP.json(
+            url: "https://www.douyu.com/betard/\(LiveHTTP.enc(rid))",
+            headers: roomHeaders(roomId: rid, did: did)) {
+            let room = liveDict(info["room"])
+            let roomId = liveStr(room["room_id"])
+            if !roomId.isEmpty, roomId != "0" { realRid = roomId }
+            if liveInt(room["show_status"]) == 2 {
+                throw LivePlatformError("斗鱼房间未开播")
+            }
+        }
+
+        var lastError: Error?
+        // 最多两轮：签名/会话错误时换新 did + 新加密参数重试。
+        for attempt in 0..<2 {
+            if attempt > 0 { did = makeDid() }
+            do {
+                return try await localSignedOnce(roomId: realRid, did: did)
+            } catch let error as LivePlatformError
+                where error.message.contains("未开播") {
+                throw error
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? LivePlatformError("斗鱼本地签名取流失败")
+    }
+
+    private static func localSignedOnce(roomId realRid: String, did: String) async throws -> LivePlayStream {
+        let headers: [String: String] = [
+            "User-Agent": userAgent,
+            "Referer": "https://www.douyu.com/",
+            "Origin": "https://www.douyu.com",
+            "Cookie": "dy_did=\(did); acf_did=\(did)",
+        ]
+        let encJSON = try await LiveHTTP.json(
+            url: "https://www.douyu.com/wgapi/livenc/liveweb/websec/getEncryption?did=\(did)",
+            headers: headers)
+        try checkError(encJSON, fallback: "斗鱼加密参数获取失败")
+        let enc = liveDict(encJSON["data"])
+        guard !liveStr(enc["enc_data"]).isEmpty else {
+            throw LivePlatformError("斗鱼加密参数为空")
+        }
+        let tt = String(Int(Date().timeIntervalSince1970))
+        // auth：rand_str 迭代 enc_time 次 MD5(auth+key)，
+        // 再 MD5(auth+key+房号+tt)（is_special=1 时不带房号串）。
+        var auth = liveStr(enc["rand_str"])
+        let key = liveStr(enc["key"])
+        for _ in 0..<max(1, Int(liveInt(enc["enc_time"]))) {
+            auth = liveMD5Hex(auth + key)
+        }
+        let signStr = liveInt(enc["is_special"]) == 1 ? "" : realRid + tt
+        auth = liveMD5Hex(auth + key + signStr)
+
+        func playOnce(cdn: String, rate: String) async throws -> [String: Any] {
+            let form = "enc_data=\(LiveHTTP.enc(liveStr(enc["enc_data"])))"
+                + "&tt=\(tt)&did=\(did)&auth=\(auth)"
+                + "&cdn=\(LiveHTTP.enc(cdn))&rate=\(rate)&hevc=0&fa=0&ive=0"
+            var h = headers
+            h["Referer"] = "https://www.douyu.com/\(realRid)"
+            let json = try await LiveHTTP.postForm(
+                url: "https://www.douyu.com/lapi/live/getH5PlayV1/\(LiveHTTP.enc(realRid))",
+                headers: h, form: form)
+            try checkError(json, fallback: "斗鱼取流失败，房间可能未开播")
+            return liveDict(json["data"])
+        }
+
+        // 菜单请求拿 multirates 与 cdnsWithName（re-weight）。
+        let menu = try await playOnce(cdn: "", rate: "-1")
+        var lines: [(cdn: String, name: String, weight: Int64)] =
+            liveArray(menu["cdnsWithName"]).compactMap { row in
+                let cdn = liveStr(row["cdn"])
+                guard !cdn.isEmpty else { return nil }
+                return (cdn: cdn, name: liveStr(row["name"]),
+                        weight: liveInt(row["re-weight"]))
+            }
+        // 高权重 CDN 优先（参考实现同款）；同权重保持接口顺序。
+        lines = lines.enumerated()
+            .sorted { ($0.element.weight, -$0.offset) > ($1.element.weight, -$1.offset) }
+            .map(\.element)
+        if lines.isEmpty { lines = [(cdn: "", name: "", weight: 0)] }
+
+        var seenRates = Set<String>()
+        let tiers: [(rate: String, name: String, bit: Int64)] =
+            liveArray(menu["multirates"]).compactMap { row in
+                let rate = liveStr(row["rate"])
+                guard !rate.isEmpty, seenRates.insert(rate).inserted else { return nil }
+                let name = liveStr(row["name"])
+                return (rate: rate, name: name.isEmpty ? "画质\(rate)" : name,
+                        bit: liveInt(row["bit"]))
+            }
+        let media = ["User-Agent": userAgent,
+                     "Referer": "https://www.douyu.com/",
+                     "Cookie": "dy_did=\(did); acf_did=\(did)"]
+        guard !tiers.isEmpty else {
+            let data = try await playOnce(cdn: lines[0].cdn, rate: "3")
+            return try localStream(from: data, headers: media,
+                                   qualityName: "超清", lineName: lines[0].name)
+        }
+        let options = tiers.map { tier in
+            LiveQualityOption(
+                id: tier.rate, name: tier.name,
+                detail: tier.bit > 0
+                    ? String(format: "%.1f Mbps", Double(tier.bit) / 1000) : "")
+        }
+        await MainActor.run {
+            LiveQualityCenter.shared.publish(
+                roomId: realRid, options: options,
+                selectedId: tiers[defaultTierIndex(tiers)].rate)
+        }
+        let startTier = defaultTierIndex(tiers)
+        let tierOrder = [startTier]
+            + Array((startTier + 1)..<tiers.count)
+            + Array((0..<startTier).reversed())
+        let startLine = nextCandidateIndex(roomId: realRid, count: lines.count)
+        let rotated = Array(lines[startLine...]) + Array(lines[..<startLine])
+        var lastError: Error?
+        for tierIndex in tierOrder {
+            let tier = tiers[tierIndex]
+            for line in rotated {
+                do {
+                    let data = try await playOnce(cdn: line.cdn, rate: tier.rate)
+                    let result = try localStream(
+                        from: data, headers: media,
+                        qualityName: tier.name, lineName: line.name)
+                    await MainActor.run {
+                        LiveQualityCenter.shared.publish(
+                            roomId: realRid, options: options, selectedId: tier.rate)
+                    }
+                    return result
+                } catch {
+                    lastError = error
+                }
+            }
+        }
+        throw lastError ?? LivePlatformError("斗鱼取流失败，房间可能未开播")
+    }
+
+    /// FLV 优先（rtmp_url+rtmp_live，.xs 转 .flv），无 FLV 用 HLS。
+    private static func localStream(
+        from data: [String: Any], headers: [String: String],
+        qualityName: String, lineName: String
+    ) throws -> LivePlayStream {
+        let base = liveStr(data["rtmp_url"])
+        let path = htmlUnescape(liveStr(data["rtmp_live"]))
+        var urlString = ""
+        if !base.isEmpty, !path.isEmpty {
+            urlString = (base.hasSuffix("/") ? String(base.dropLast()) : base)
+                + "/" + path
+            if urlString.contains(".xs?") {
+                urlString = urlString.replacingOccurrences(of: ".xs?", with: ".flv?")
+            } else if urlString.hasSuffix(".xs") {
+                urlString = String(urlString.dropLast(3)) + ".flv"
+            }
+        } else {
+            urlString = liveStr(data["hls_url"])
+        }
+        if urlString.hasPrefix("http://") {
+            urlString = "https://" + String(urlString.dropFirst(7))
+        }
+        guard !urlString.isEmpty, let url = URL(string: urlString) else {
+            throw LivePlatformError("斗鱼未返回播放地址，房间可能未开播")
+        }
+        return LivePlayStream(
+            url: url, headers: headers,
+            qualityName: lineName.isEmpty ? qualityName : "\(qualityName) · \(lineName)")
     }
 
     private static func relayStream(roomId rid: String) async throws -> LivePlayStream {

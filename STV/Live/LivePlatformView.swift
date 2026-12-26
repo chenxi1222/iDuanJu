@@ -234,6 +234,7 @@ struct LivePlatformView: View {
             case .huya: return try await HuyaLive.search(activeSearch, page: page)
             case .kuaishou: return try await KuaishouLive.search(activeSearch, page: page)
             case .bilibili: return try await BilibiliLive.search(activeSearch, page: page)
+            case .douyin: return try await DouyinLive.search(activeSearch, page: page)
             }
         }
         switch platform {
@@ -241,6 +242,7 @@ struct LivePlatformView: View {
         case .huya: return try await HuyaLive.rooms(category: selectedCategory, page: page)
         case .kuaishou: return try await KuaishouLive.rooms(category: selectedCategory, page: page)
         case .bilibili: return try await BilibiliLive.rooms(category: selectedCategory, page: page)
+        case .douyin: return try await DouyinLive.rooms(category: selectedCategory, page: page)
         }
     }
 
@@ -251,6 +253,7 @@ struct LivePlatformView: View {
             case .huya: categories = try await HuyaLive.categories()
             case .kuaishou: categories = try await KuaishouLive.categories()
             case .bilibili: categories = try await BilibiliLive.categories()
+            case .douyin: categories = try await DouyinLive.categories()
             }
         } catch {
             // Categories are an enhancement; 推荐 still works without them.
@@ -330,6 +333,7 @@ private struct LivePlatformPlayerView: View {
             case .huya: stream = try await HuyaLive.playStream(roomId: list[i].roomId)
             case .kuaishou: stream = try await KuaishouLive.playStream(roomId: list[i].roomId)
             case .bilibili: stream = try await BilibiliLive.playStream(roomId: list[i].roomId)
+            case .douyin: stream = try await DouyinLive.playStream(roomId: list[i].roomId)
             }
             // 走本地 HLS/FLV 代理：防盗链头（UA/Referer）由代理带给
             // 播放列表与每个分片，AVURLAssetHTTPHeaderFieldsKey 只保证

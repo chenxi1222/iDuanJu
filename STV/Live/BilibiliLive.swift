@@ -8,8 +8,8 @@ import Foundation
 /// （二级 parent_area_id 可直接拉「全部」）、搜索
 /// `x/web-interface/search/type?search_type=live_room`、
 /// 取流 `xlive/web-room/v2/index/getRoomPlayInfo`。
-/// 播放优先 FLV avc（实测可拉流），HLS ts 线实测超时只作末位
-/// 候选；多线路（双 host × FLV/HLS）轮换，失败自动/手动换线，
+/// 取流三组参数轮询、避 mcdn 优先 HLS、旧 playUrl 兜底
+/// （2026-12-26 参考 live-a3r 改）；多线路轮换，失败自动/手动换线，
 /// 与斗鱼/虎牙同一套机制。
 enum BilibiliLive {
     private static let userAgent =
@@ -153,24 +153,55 @@ enum BilibiliLive {
 
     // MARK: - 播放地址
 
-    /// 取流候选轮换：FLV avc（双 host）→ FLV hevc → HLS fmp4 →
-    /// HLS ts。每次解析（自动失败重解析 / 手动点重试）轮换下一条，
-    /// 间隔超过 10 分钟从第一条重新开始，与斗鱼/虎牙一致。
+    /// 取流：getRoomPlayInfo 三组参数轮询（web / html5 /
+    /// html5 仅 avc，参考 live-a3r），候选避 mcdn 线、优先
+    /// HLS（fmp4/ts），其次 FLV；同档 avc 先于 hevc。
+    /// 三组都拿不到再走旧 playUrl 兜底。候选轮换与斗鱼/
+    /// 虎牙一致：连续重解析换下一条，间隔 10 分钟重置。
     static func playStream(roomId: String) async throws -> LivePlayStream {
         let realId = try await resolveRoomId(roomId)
-        let url = "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo"
-            + "?room_id=\(realId)&protocol=0,1&format=0,1,2&codec=0,1"
-            + "&qn=10000&platform=web&ptype=8"
-        let resp = try await LiveHTTP.json(url: url, headers: headers(roomId: realId))
-        guard liveInt(resp["code"]) == 0 else {
-            throw LivePlatformError("哔哩哔哩取流失败（\(liveStr(resp["message"]))）")
+        let paramGroups = [
+            "protocol=0,1&format=0,1,2&codec=0,1&qn=10000&platform=web&ptype=8",
+            "protocol=0,1&format=0,1,2&codec=0,1&qn=10000&platform=html5&dolby=5",
+            "protocol=0,1&format=0,1,2&codec=0&platform=html5&dolby=5&qn=10000",
+        ]
+        var lastError: Error?
+        for params in paramGroups {
+            do {
+                let url = "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo"
+                    + "?room_id=\(realId)&\(params)"
+                let resp = try await LiveHTTP.json(url: url, headers: headers(roomId: realId))
+                guard liveInt(resp["code"]) == 0 else {
+                    throw LivePlatformError(
+                        "哔哩哔哩取流失败（\(liveStr(resp["message"]))）")
+                }
+                let data = liveDict(resp["data"])
+                guard liveInt(data["live_status"]) == 1 else {
+                    throw LivePlatformError("哔哩哔哩房间未开播")
+                }
+                let ordered = candidates(from: data, roomId: realId)
+                if !ordered.isEmpty {
+                    return ordered[nextCandidateIndex(roomId: realId,
+                                                       count: ordered.count)]
+                }
+                lastError = LivePlatformError("哔哩哔哩未返回播放地址")
+            } catch let error as LivePlatformError
+                where error.message.contains("未开播") {
+                throw error
+            } catch {
+                lastError = error
+            }
         }
-        let data = liveDict(resp["data"])
-        guard liveInt(data["live_status"]) == 1 else {
-            throw LivePlatformError("哔哩哔哩房间未开播")
+        // 旧 playUrl 兜底（durl 直链）。
+        if let fallback = try? await legacyPlayStream(roomId: realId) {
+            return fallback
         }
-        let playurl = liveDict(liveDict(data["playurl_info"])["playurl"])
+        throw lastError ?? LivePlatformError("哔哩哔哩取流失败，房间可能未开播")
+    }
 
+    private static func candidates(from data: [String: Any],
+                                   roomId: String) -> [LivePlayStream] {
+        let playurl = liveDict(liveDict(data["playurl_info"])["playurl"])
         struct Candidate { let rank: Int; let stream: LivePlayStream }
         var candidates: [Candidate] = []
         for stream in liveArray(playurl["stream"]) {
@@ -179,9 +210,6 @@ enum BilibiliLive {
                 let formatName = liveStr(format["format_name"])
                 for codec in liveArray(format["codec"]) {
                     let codecName = liveStr(codec["codec_name"])
-                    let rank = candidateRank(protocolName: protocolName,
-                                             formatName: formatName,
-                                             codecName: codecName)
                     let baseURL = liveStr(codec["base_url"])
                     guard !baseURL.isEmpty else { continue }
                     for info in liveArray(codec["url_info"]) {
@@ -189,36 +217,60 @@ enum BilibiliLive {
                         guard !host.isEmpty,
                               let url = URL(string: host + baseURL + liveStr(info["extra"]))
                         else { continue }
+                        let rank = candidateRank(
+                            protocolName: protocolName, formatName: formatName,
+                            codecName: codecName, url: url.absoluteString)
                         candidates.append(Candidate(
                             rank: rank,
                             stream: LivePlayStream(
                                 url: url,
-                                headers: headers(roomId: realId),
+                                headers: headers(roomId: roomId),
                                 qualityName: "\(qualityName(qn: liveInt(codec["current_qn"]))) · \(formatName.uppercased()) \(codecName)")))
                     }
                 }
             }
         }
-        // 同 rank 保持接口返回顺序（host 先后），稳定排序。
-        let ordered = candidates.enumerated()
+        return candidates.enumerated()
             .sorted { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }
             .map(\.element.stream)
-        guard !ordered.isEmpty else {
+    }
+
+    private static func legacyPlayStream(roomId: String) async throws -> LivePlayStream {
+        let url = "https://api.live.bilibili.com/room/v1/Room/playUrl"
+            + "?cid=\(roomId)&qn=10000&platform=web"
+        let resp = try await LiveHTTP.json(url: url, headers: headers(roomId: roomId))
+        guard liveInt(resp["code"]) == 0 else {
+            throw LivePlatformError("哔哩哔哩取流失败（\(liveStr(resp["message"]))）")
+        }
+        let durl = liveArray(liveDict(resp["data"])["durl"])
+        // 同样避 mcdn 线，取第一条非 mcdn，没有再用第一条。
+        let picked = durl.first { !isMcdn(liveStr($0["url"])) } ?? durl.first
+        let urlString = liveStr(picked?["url"])
+        guard !urlString.isEmpty, let streamURL = URL(string: urlString) else {
             throw LivePlatformError("哔哩哔哩未返回播放地址，房间可能未开播")
         }
-        return ordered[nextCandidateIndex(roomId: realId, count: ordered.count)]
+        return LivePlayStream(url: streamURL, headers: headers(roomId: roomId),
+                              qualityName: "原画")
+    }
+
+    /// mcdn/边缘节点线易断流，排到最后（参考实现同款识别）。
+    private static func isMcdn(_ url: String) -> Bool {
+        url.range(of: "mcdn|szbdyd|\\.edge\\.|szext",
+                  options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     private static func candidateRank(protocolName: String, formatName: String,
-                                      codecName: String) -> Int {
-        // FLV avc 实测可播且 MPV 硬解稳；HLS ts 实测超时，排最后。
-        if protocolName == "http_stream" {
-            return codecName == "avc" ? 0 : 1
+                                      codecName: String, url: String) -> Int {
+        // 非 mcdn 优先，其次 HLS（fmp4/ts）优先于 FLV，
+        // 同格式 avc 先于 hevc。
+        var rank = isMcdn(url) ? 100 : 0
+        if protocolName == "http_hls" || formatName == "fmp4" || formatName == "ts" {
+            rank += formatName == "fmp4" ? 0 : 2
+        } else {
+            rank += 4
         }
-        if formatName == "fmp4" {
-            return codecName == "avc" ? 2 : 3
-        }
-        return codecName == "avc" ? 4 : 5
+        if codecName != "avc" { rank += 1 }
+        return rank
     }
 
     private static func qualityName(qn: Int64) -> String {
