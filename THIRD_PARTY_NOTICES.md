@@ -1,5 +1,14 @@
 # Third-party notices (i短剧 / STV multi-source)
 
+## DouyinLiveWebFetcher — AGPL-3.0 (interface reference + bundled sign script)
+https://github.com/saermart/DouyinLiveWebFetcher — Douyin live danmaku
+(webcast/im/push/v2) parameters, signature stub construction and protobuf
+field layout were cross-checked against it; the Swift client
+(`STV/Live/DouyinDanmaku.swift`) is an independent implementation.
+`STV/Resources/douyin_sign.txt` is that repository's `sign.js` verbatim
+(ByteDance webmssdk 1.0.0.53 frontierSign, executed in JavaScriptCore to
+produce the WSS `signature`); no other code was copied.
+
 ## UAV-Downloader — Apache License 2.0
 Copyright © ALOS (https://github.com/Alos21750/UAV-Downloader), commit de92300 (latest as of 2026-11-10).
 MissAV / Jable / SupJav / Hanime1 / Huangguo-AI parsing logic was ported to Swift (regex instead of BeautifulSoup)

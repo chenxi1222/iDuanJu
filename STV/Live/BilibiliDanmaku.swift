@@ -9,6 +9,13 @@ import Compression
 /// 30 秒心跳（op 2）。鉴权请求 protover=2（zlib 压缩），
 /// 避免引入 brotli 解压依赖；明文包（ver 0/1）同样可解析。
 /// host 轮换重连，直到取消。
+///
+/// 2026-12-26 本机实测协议本身通（getConf 匿名 code 0、
+/// 鉴权回 op 8 code 0、zlib 包内 DANMU_MSG 正常），真机
+/// 无弹幕的根因在时序：旧版 resume 后立刻 send 鉴权包，
+/// socket 未打开时 send 失败并触发无限重连。斗鱼/虎牙
+/// 都是 didOpen 后才发登录包，这里改成同款：鉴权与心跳
+/// 都等 didOpen，8 秒未打开换下一个 host。
 enum BilibiliDanmaku {
     static func start(roomId: String,
                       onMessage: @escaping (LiveDanmakuMessage) -> Void,
@@ -40,6 +47,9 @@ private final class BilibiliDanmakuClient: NSObject, URLSessionWebSocketDelegate
     private var task: URLSessionWebSocketTask?
     private var session: URLSession?
     private var heartbeatTimer: DispatchSourceTimer?
+    /// 鉴权包等 didOpen 再发（见文件头注释）。
+    private var pendingAuth: Data?
+    private var opened = false
 
     private static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
@@ -78,6 +88,8 @@ private final class BilibiliDanmakuClient: NSObject, URLSessionWebSocketDelegate
     private func teardown() {
         heartbeatTimer?.cancel()
         heartbeatTimer = nil
+        pendingAuth = nil
+        opened = false
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
         session?.invalidateAndCancel()
@@ -95,10 +107,11 @@ private final class BilibiliDanmakuClient: NSObject, URLSessionWebSocketDelegate
                 guard !conf.hosts.isEmpty, !conf.token.isEmpty else {
                     throw LivePlatformError("哔哩哔哩弹幕配置为空")
                 }
-                let host = conf.hosts[hostIndex % conf.hosts.count]
+                let endpoint = conf.hosts[hostIndex % conf.hosts.count]
                 self.queue.async {
                     guard !self.cancelled, self.generation == gen else { return }
-                    self.openSocket(host: host, roomId: realId, token: conf.token, generation: gen)
+                    self.openSocket(host: endpoint.host, port: endpoint.wssPort,
+                                    roomId: realId, token: conf.token, generation: gen)
                 }
             } catch {
                 self.queue.async {
@@ -109,7 +122,9 @@ private final class BilibiliDanmakuClient: NSObject, URLSessionWebSocketDelegate
         }
     }
 
-    private static func fetchConf(roomId: String) async throws -> (hosts: [String], token: String) {
+    private static func fetchConf(roomId: String) async throws
+        -> (hosts: [(host: String, wssPort: Int)], token: String)
+    {
         let resp = try await LiveHTTP.json(
             url: "https://api.live.bilibili.com/room/v1/Danmu/getConf?room_id=\(roomId)&platform=pc&player=web",
             headers: ["User-Agent": userAgent, "Referer": "https://live.bilibili.com/\(roomId)"])
@@ -117,19 +132,24 @@ private final class BilibiliDanmakuClient: NSObject, URLSessionWebSocketDelegate
             throw LivePlatformError("哔哩哔哩弹幕配置拉取失败")
         }
         let data = liveDict(resp["data"])
-        var hosts = liveArray(data["host_server_list"]).compactMap { item -> String? in
+        var hosts = liveArray(data["host_server_list"]).compactMap {
+            item -> (host: String, wssPort: Int)? in
             let host = liveStr(item["host"])
-            return host.isEmpty ? nil : host
+            guard !host.isEmpty else { return nil }
+            let port = Int(liveInt(item["wss_port"]))
+            return (host, port > 0 ? port : 443)
         }
         if hosts.isEmpty {
             let host = liveStr(data["host"])
-            if !host.isEmpty { hosts = [host] }
+            if !host.isEmpty { hosts = [(host, 443)] }
         }
         return (hosts, liveStr(data["token"]))
     }
 
-    private func openSocket(host: String, roomId: String, token: String, generation gen: Int) {
-        guard let url = URL(string: "wss://\(host)/sub") else {
+    private func openSocket(host: String, port: Int, roomId: String,
+                            token: String, generation gen: Int) {
+        let authority = port == 443 ? host : "\(host):\(port)"
+        guard let url = URL(string: "wss://\(authority)/sub") else {
             scheduleReconnect(generation: gen)
             return
         }
@@ -139,12 +159,6 @@ private final class BilibiliDanmakuClient: NSObject, URLSessionWebSocketDelegate
         request.setValue("https://live.bilibili.com", forHTTPHeaderField: "Origin")
         request.setValue("https://live.bilibili.com/\(roomId)", forHTTPHeaderField: "Referer")
 
-        let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
-        let task = session.webSocketTask(with: request)
-        self.session = session
-        self.task = task
-        task.resume()
-
         let auth: [String: Any] = [
             "uid": 0,
             "roomid": Int64(roomId) ?? 0,
@@ -153,17 +167,64 @@ private final class BilibiliDanmakuClient: NSObject, URLSessionWebSocketDelegate
             "type": 2,
             "key": token,
         ]
-        if let body = try? JSONSerialization.data(withJSONObject: auth) {
-            task.send(.data(Self.packet(op: 7, body: body))) { [weak self] error in
-                guard let self, error != nil else { return }
-                self.queue.async {
-                    guard !self.cancelled, self.generation == gen else { return }
-                    self.scheduleReconnect(generation: gen)
+        guard let body = try? JSONSerialization.data(withJSONObject: auth) else {
+            scheduleReconnect(generation: gen)
+            return
+        }
+        pendingAuth = Self.packet(op: 7, body: body)
+        opened = false
+
+        let delegateQueue = OperationQueue()
+        delegateQueue.maxConcurrentOperationCount = 1
+        let session = URLSession(configuration: .ephemeral, delegate: self,
+                                 delegateQueue: delegateQueue)
+        let task = session.webSocketTask(with: request)
+        self.session = session
+        self.task = task
+        task.resume()
+        receive(generation: gen)
+        // 8 秒没打开就换下一个 host，别等满请求超时。
+        queue.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, !self.cancelled, self.generation == gen,
+                  !self.opened else { return }
+            self.scheduleReconnect(generation: gen)
+        }
+    }
+
+    // MARK: - URLSessionWebSocketDelegate
+
+    func urlSession(_ session: URLSession,
+                    webSocketTask: URLSessionWebSocketTask,
+                    didOpenWithProtocol protocol: String?) {
+        queue.async { [weak self] in
+            guard let self, !self.cancelled, webSocketTask === self.task else { return }
+            self.opened = true
+            let gen = self.generation
+            if let auth = self.pendingAuth {
+                self.pendingAuth = nil
+                webSocketTask.send(.data(auth)) { [weak self] error in
+                    guard let self, error != nil else { return }
+                    self.queue.async {
+                        guard !self.cancelled, self.generation == gen else { return }
+                        self.scheduleReconnect(generation: gen)
+                    }
                 }
             }
+            // 鉴权后立刻一发心跳，之后 30 秒一发（网页端同款）。
+            webSocketTask.send(.data(Self.packet(
+                op: 2, body: Data("[object Object]".utf8)))) { _ in }
+            self.startHeartbeat(generation: gen)
         }
-        receive(generation: gen)
-        startHeartbeat(generation: gen)
+    }
+
+    func urlSession(_ session: URLSession,
+                    webSocketTask: URLSessionWebSocketTask,
+                    didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
+                    reason: Data?) {
+        queue.async { [weak self] in
+            guard let self, webSocketTask === self.task else { return }
+            self.scheduleReconnect(generation: self.generation)
+        }
     }
 
     private func startHeartbeat(generation gen: Int) {
@@ -249,8 +310,17 @@ private final class BilibiliDanmakuClient: NSObject, URLSessionWebSocketDelegate
 
             switch op {
             case 8:
-                failures = 0
-                reportStatus("哔哩哔哩弹幕已连接")
+                // 鉴权回复 {"code":0} 才算连上；非 0（token 过期/
+                // 房间不对）重连换 host 并重新拉 token。
+                let reply = (try? JSONSerialization.jsonObject(with: body))
+                    as? [String: Any]
+                if liveInt(reply?["code"]) == 0 {
+                    failures = 0
+                    reportStatus("哔哩哔哩弹幕已连接")
+                } else {
+                    scheduleReconnect(generation: gen)
+                    return
+                }
             case 5:
                 if ver == 2 {
                     if let inflated = Self.inflate(body) {

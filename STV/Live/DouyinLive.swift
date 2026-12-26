@@ -1,6 +1,7 @@
 import Foundation
 
-/// 抖音直播客户端（推荐 / 分区 / 搜索 / 播放地址），无弹幕。
+/// 抖音直播客户端（推荐 / 分区 / 搜索 / 播放地址）。
+/// 弹幕在 DouyinDanmaku.swift（webcast WSS + frontierSign）。
 ///
 /// 实现参考 live-a3r.pages.dev 前端（pure_live 同路）：
 /// 推荐 `live.douyin.com/webcast/feed`，分区抓
@@ -41,7 +42,9 @@ enum DouyinLive {
                       ("1010045", "王者荣耀"), ("1010032", "和平精英"),
                       ("1010014", "英雄联盟"), ("1010017", "无畏契约"),
                       ("1011032", "三角洲行动"), ("1010039", "原神"),
-                      ("1010055", "金铲铲"), ("1010016", "永劫无间")]),
+                      ("1010055", "金铲铲"), ("1010016", "永劫无间"),
+                      ("1010003", "CSGO"), ("1010037", "穿越火线"),
+                      ("1010042", "火影忍者手游"), ("1010146", "QQ飞车")]),
             ("其他", [("104", "二次元")]),
         ]
         return table.flatMap { group in
@@ -68,11 +71,39 @@ enum DouyinLive {
     /// feed 翻页游标（extra.max_time），按推荐流一份。
     private static var feedMaxTime: String = ""
 
+    /// feed 单页实测只给 6 间且翻页重复多（count 调大无效），
+    /// 一次逻辑页连翻最多 6 个原始页合并去重，凑够约 24 间
+    /// 再返回，不然频道列表显得没几间。
     private static func feed(page: Int) async throws
         -> (rooms: [LiveRoomItem], hasMore: Bool)
     {
+        if page <= 1 { feedMaxTime = "" }
+        var collected: [LiveRoomItem] = []
+        var seen = Set<String>()
+        var hasMore = false
+        var staleRounds = 0
+        for round in 0..<6 {
+            let batch: (rooms: [LiveRoomItem], hasMore: Bool)
+            do {
+                batch = try await feedOnce(first: round == 0 && page <= 1)
+            } catch {
+                if collected.isEmpty { throw error }
+                break
+            }
+            hasMore = batch.hasMore
+            let fresh = batch.rooms.filter { seen.insert($0.roomId).inserted }
+            collected += fresh
+            staleRounds = fresh.isEmpty ? staleRounds + 1 : 0
+            if collected.count >= 24 || !hasMore || staleRounds >= 2 { break }
+        }
+        return (collected, hasMore)
+    }
+
+    private static func feedOnce(first: Bool) async throws
+        -> (rooms: [LiveRoomItem], hasMore: Bool)
+    {
         var qs = "count=20"
-        if page > 1, !feedMaxTime.isEmpty {
+        if !first, !feedMaxTime.isEmpty {
             qs += "&max_time=\(LiveHTTP.enc(feedMaxTime))"
         }
         let urls = [
