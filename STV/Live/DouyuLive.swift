@@ -201,6 +201,50 @@ enum DouyuLive {
         sessionQualityRate = rate.isEmpty ? nil : rate
     }
 
+    /// 本次运行内手动选的线路（cdn 值）；nil = 自动轮换。
+    private static var sessionLineCdn: String?
+
+    static func setSessionLine(cdn: String) {
+        sessionLineCdn = cdn.isEmpty ? nil : cdn
+    }
+
+    /// 面板选项：画质档 + 线路两组；选中态含当前档与手动线路。
+    private static func panelOptions(
+        tiers: [(rate: String, name: String, bit: Int64)],
+        lines: [(cdn: String, name: String)]
+    ) -> [LiveQualityOption] {
+        tiers.map { tier in
+            LiveQualityOption(
+                id: "q:\(tier.rate)", name: tier.name,
+                detail: tier.bit > 0
+                    ? String(format: "%.1f Mbps", Double(tier.bit) / 1000) : "",
+                group: "画质")
+        } + lines.filter { !$0.cdn.isEmpty }.map { line in
+            LiveQualityOption(
+                id: "l:\(line.cdn)",
+                name: line.name.isEmpty ? line.cdn : line.name,
+                detail: line.cdn, group: "线路")
+        }
+    }
+
+    private static func panelSelected(rate: String) -> Set<String> {
+        var ids: Set<String> = ["q:\(rate)"]
+        if let cdn = sessionLineCdn { ids.insert("l:\(cdn)") }
+        return ids
+    }
+
+    /// 手动选线时从该线开始轮换，其余线仍作失败兜底。
+    private static func rotatedLines<T>(
+        _ lines: [T], cdn: (T) -> String, roomId: String
+    ) -> [T] {
+        if let want = sessionLineCdn,
+           let i = lines.firstIndex(where: { cdn($0) == want }) {
+            return Array(lines[i...]) + Array(lines[..<i])
+        }
+        let start = nextCandidateIndex(roomId: roomId, count: lines.count)
+        return Array(lines[start...]) + Array(lines[..<start])
+    }
+
     /// 默认标准画质：优先超清（720P），没有超清时最多到蓝光
     /// （1080P），再没有就高清；原画（2K/高码率）只在手动选
     /// 或只剩这一档时才用，避免默认高码率卡画面。
@@ -272,13 +316,7 @@ enum DouyuLive {
                         name: name.isEmpty ? "画质\(rate)" : name,
                         bit: liveInt(row["bit"]))
             }
-        let options = tiers.map { tier in
-            LiveQualityOption(
-                id: tier.rate, name: tier.name,
-                detail: tier.bit > 0
-                    ? String(format: "%.1f Mbps", Double(tier.bit) / 1000)
-                    : "")
-        }
+        let options = panelOptions(tiers: tiers, lines: lines)
         guard !tiers.isEmpty else {
             // 菜单没给档位时也不要用 rate=-1 的原画流（高码率卡
             // 画面），明确要超清档。
@@ -292,8 +330,8 @@ enum DouyuLive {
         // 面板也不能是空的。
         await MainActor.run {
             LiveQualityCenter.shared.publish(
-                roomId: rid, options: options,
-                selectedId: tiers[defaultTierIndex(tiers)].rate)
+                roomId: "douyu|\(rid)", options: options,
+                selectedIds: panelSelected(rate: tiers[defaultTierIndex(tiers)].rate))
         }
 
         let startTier = defaultTierIndex(tiers)
@@ -301,8 +339,7 @@ enum DouyuLive {
         let tierOrder = [startTier]
             + Array((startTier + 1)..<tiers.count)
             + Array((0..<startTier).reversed())
-        let startLine = nextCandidateIndex(roomId: rid, count: lines.count)
-        let rotated = Array(lines[startLine...]) + Array(lines[..<startLine])
+        let rotated = rotatedLines(lines, cdn: \.cdn, roomId: rid)
         var lastError: Error?
         for tierIndex in tierOrder {
             let tier = tiers[tierIndex]
@@ -315,7 +352,8 @@ enum DouyuLive {
                         from: data, qualityName: tier.name, lineName: line.name)
                     await MainActor.run {
                         LiveQualityCenter.shared.publish(
-                            roomId: rid, options: options, selectedId: tier.rate)
+                            roomId: "douyu|\(rid)", options: options,
+                            selectedIds: panelSelected(rate: tier.rate))
                     }
                     return result
                 } catch {
@@ -439,23 +477,18 @@ enum DouyuLive {
             return try localStream(from: data, headers: media,
                                    qualityName: "超清", lineName: lines[0].name)
         }
-        let options = tiers.map { tier in
-            LiveQualityOption(
-                id: tier.rate, name: tier.name,
-                detail: tier.bit > 0
-                    ? String(format: "%.1f Mbps", Double(tier.bit) / 1000) : "")
-        }
+        let options = panelOptions(
+            tiers: tiers, lines: lines.map { (cdn: $0.cdn, name: $0.name) })
         await MainActor.run {
             LiveQualityCenter.shared.publish(
-                roomId: realRid, options: options,
-                selectedId: tiers[defaultTierIndex(tiers)].rate)
+                roomId: "douyu|\(realRid)", options: options,
+                selectedIds: panelSelected(rate: tiers[defaultTierIndex(tiers)].rate))
         }
         let startTier = defaultTierIndex(tiers)
         let tierOrder = [startTier]
             + Array((startTier + 1)..<tiers.count)
             + Array((0..<startTier).reversed())
-        let startLine = nextCandidateIndex(roomId: realRid, count: lines.count)
-        let rotated = Array(lines[startLine...]) + Array(lines[..<startLine])
+        let rotated = rotatedLines(lines, cdn: \.cdn, roomId: realRid)
         var lastError: Error?
         for tierIndex in tierOrder {
             let tier = tiers[tierIndex]
@@ -467,7 +500,8 @@ enum DouyuLive {
                         qualityName: tier.name, lineName: line.name)
                     await MainActor.run {
                         LiveQualityCenter.shared.publish(
-                            roomId: realRid, options: options, selectedId: tier.rate)
+                            roomId: "douyu|\(realRid)", options: options,
+                            selectedIds: panelSelected(rate: tier.rate))
                     }
                     return result
                 } catch {
@@ -515,9 +549,12 @@ enum DouyuLive {
         ]
         await MainActor.run {
             LiveQualityCenter.shared.publish(
-                roomId: rid,
-                options: tiers.map { LiveQualityOption(id: $0.rate, name: $0.name, detail: "") },
-                selectedId: rate)
+                roomId: "douyu|\(rid)",
+                options: tiers.map {
+                    LiveQualityOption(id: "q:\($0.rate)", name: $0.name,
+                                      detail: "", group: "画质")
+                },
+                selectedIds: panelSelected(rate: rate))
         }
         let json = try await LiveHTTP.json(
             url: "https://douyu.weidc.cc.cd/start?room=\(LiveHTTP.enc(rid))&rate=\(rate)",

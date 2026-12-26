@@ -158,12 +158,21 @@ enum BilibiliLive {
     /// HLS（fmp4/ts），其次 FLV；同档 avc 先于 hevc。
     /// 三组都拿不到再走旧 playUrl 兜底。候选轮换与斗鱼/
     /// 虎牙一致：连续重解析换下一条，间隔 10 分钟重置。
+    /// 本次运行内手动选的画质 qn；nil = 原画 10000。
+    private static var sessionQn: Int64?
+    /// 手动选的线路序号（候选排序后下标）；nil = 自动轮换。
+    private static var sessionLineIndex: Int?
+
+    static func setSessionQuality(qn: Int64?) { sessionQn = qn }
+    static func setSessionLine(index: Int?) { sessionLineIndex = index }
+
     static func playStream(roomId: String) async throws -> LivePlayStream {
         let realId = try await resolveRoomId(roomId)
+        let qn = sessionQn ?? 10000
         let paramGroups = [
-            "protocol=0,1&format=0,1,2&codec=0,1&qn=10000&platform=web&ptype=8",
-            "protocol=0,1&format=0,1,2&codec=0,1&qn=10000&platform=html5&dolby=5",
-            "protocol=0,1&format=0,1,2&codec=0&platform=html5&dolby=5&qn=10000",
+            "protocol=0,1&format=0,1,2&codec=0,1&qn=\(qn)&platform=web&ptype=8",
+            "protocol=0,1&format=0,1,2&codec=0,1&qn=\(qn)&platform=html5&dolby=5",
+            "protocol=0,1&format=0,1,2&codec=0&platform=html5&dolby=5&qn=\(qn)",
         ]
         var lastError: Error?
         for params in paramGroups {
@@ -181,8 +190,12 @@ enum BilibiliLive {
                 }
                 let ordered = candidates(from: data, roomId: realId)
                 if !ordered.isEmpty {
-                    return ordered[nextCandidateIndex(roomId: realId,
-                                                       count: ordered.count)]
+                    let index = sessionLineIndex.flatMap {
+                        ordered.indices.contains($0) ? $0 : nil
+                    } ?? nextCandidateIndex(roomId: realId, count: ordered.count)
+                    await publishPanel(data: data, roomId: roomId,
+                                       ordered: ordered, pickedIndex: index, qn: qn)
+                    return ordered[index]
                 }
                 lastError = LivePlatformError("哔哩哔哩未返回播放地址")
             } catch let error as LivePlatformError
@@ -193,7 +206,7 @@ enum BilibiliLive {
             }
         }
         // 旧 playUrl 兜底（durl 直链）。
-        if let fallback = try? await legacyPlayStream(roomId: realId) {
+        if let fallback = try? await legacyPlayStream(roomId: realId, qn: qn) {
             return fallback
         }
         throw lastError ?? LivePlatformError("哔哩哔哩取流失败，房间可能未开播")
@@ -235,9 +248,38 @@ enum BilibiliLive {
             .map(\.element.stream)
     }
 
-    private static func legacyPlayStream(roomId: String) async throws -> LivePlayStream {
+    /// 面板：accept_qn 全部画质档 + 候选线路（格式/编码/主机）。
+    private static func publishPanel(
+        data: [String: Any], roomId: String,
+        ordered: [LivePlayStream], pickedIndex: Int, qn: Int64
+    ) async {
+        let playurl = liveDict(liveDict(data["playurl_info"])["playurl"])
+        var qns = (playurl["accept_qn"] as? [Any] ?? []).map { liveInt($0) }
+            .filter { $0 > 0 }
+        if qns.isEmpty { qns = [10000, 400, 250, 150, 80] }
+        if !qns.contains(qn) { qns.insert(qn, at: 0) }
+        let qualityOptions = qns.map {
+            LiveQualityOption(id: "q:\($0)", name: qualityName(qn: $0),
+                              detail: "", group: "画质")
+        }
+        let lineOptions = ordered.enumerated().map { i, stream in
+            LiveQualityOption(
+                id: "l:\(i)", name: "线路\(i + 1)",
+                detail: "\(stream.qualityName) · \(stream.url.host ?? "")",
+                group: "线路")
+        }
+        var selected: Set<String> = ["q:\(qn)"]
+        if sessionLineIndex != nil { selected.insert("l:\(pickedIndex)") }
+        await MainActor.run {
+            LiveQualityCenter.shared.publish(
+                roomId: "bilibili|\(roomId)",
+                options: qualityOptions + lineOptions, selectedIds: selected)
+        }
+    }
+
+    private static func legacyPlayStream(roomId: String, qn: Int64) async throws -> LivePlayStream {
         let url = "https://api.live.bilibili.com/room/v1/Room/playUrl"
-            + "?cid=\(roomId)&qn=10000&platform=web"
+            + "?cid=\(roomId)&qn=\(qn)&platform=web"
         let resp = try await LiveHTTP.json(url: url, headers: headers(roomId: roomId))
         guard liveInt(resp["code"]) == 0 else {
             throw LivePlatformError("哔哩哔哩取流失败（\(liveStr(resp["message"]))）")

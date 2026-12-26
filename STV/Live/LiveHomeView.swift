@@ -786,8 +786,26 @@ private struct LivePlayerView: View {
         return PlayerScreen(series: series, startIndex: start.index, detail: detail, resolve: { i in
             guard byIndex.indices.contains(i) else { throw LivePlaylistError.badURL }
             let ch = byIndex[i]
-            guard let url = URL(string: ch.url) else { throw LivePlaylistError.badURL }
-            return .remote(url, ch.headers)
+            // 同名频道多条源 = 线路选择：面板列全部源，手动选的
+            // 源优先（本次运行内按频道名记），其余仍可切回。
+            let sources = byIndex.filter { $0.name == ch.name }
+            let picked = LiveTVLineSelection.pick(for: ch.name)
+                .flatMap { url in sources.first { $0.url == url } } ?? ch
+            if sources.count > 1 {
+                let options = sources.enumerated().map { n, src in
+                    LiveQualityOption(
+                        id: "l:\(src.url)", name: "线路\(n + 1)",
+                        detail: URL(string: src.url)?.host ?? "",
+                        group: "线路")
+                }
+                await MainActor.run {
+                    LiveQualityCenter.shared.publish(
+                        roomId: "tv|\(ch.name)", options: options,
+                        selectedIds: ["l:\(picked.url)"])
+                }
+            }
+            guard let url = URL(string: picked.url) else { throw LivePlaylistError.badURL }
+            return .remote(url, picked.headers)
         })
     }
 
@@ -797,4 +815,11 @@ private struct LivePlayerView: View {
               let s = String(data: data, encoding: .utf8) else { return nil }
         return s
     }
+}
+
+/// 电视直播手动选线（频道名 -> 源地址），只记本次运行。
+enum LiveTVLineSelection {
+    private static var picks: [String: String] = [:]
+    static func pick(for name: String) -> String? { picks[name] }
+    static func set(name: String, url: String) { picks[name] = url }
 }

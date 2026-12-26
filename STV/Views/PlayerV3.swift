@@ -652,17 +652,21 @@ struct QualityPopover: View {
     var lines: [HGPlayLine] = []
     var lineIndex = 0
     var onLine: (Int) -> Void = { _ in }
-    /// Live platform tiers （斗鱼画质）, shown above stream rows.
+    /// Live platform 画质/线路 options, shown above stream rows.
     var liveQualities: [LiveQualityOption] = []
-    var liveQualitySelectedId = ""
+    var liveQualitySelectedIds: Set<String> = []
     var onPickLiveQuality: (LiveQualityOption) -> Void = { _ in }
     let onPick: (HGStream) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             PlayerSectionTitle(text: streams.isEmpty && liveQualities.isEmpty && !lines.isEmpty ? "线路" : streamsTitle, heading: true)
-            ForEach(liveQualities) { q in
-                PlayerPopoverRow(title: q.name, detail: q.detail, selected: q.id == liveQualitySelectedId, id: "player.liveQuality") { onPickLiveQuality(q) }
+            ForEach(Array(liveQualities.enumerated()), id: \.element.id) { index, q in
+                if !q.group.isEmpty,
+                   index == 0 || liveQualities[index - 1].group != q.group {
+                    PlayerSectionTitle(text: q.group)
+                }
+                PlayerPopoverRow(title: q.name, detail: q.detail, selected: liveQualitySelectedIds.contains(q.id), id: "player.liveQuality") { onPickLiveQuality(q) }
             }
             ForEach(streams) { s in
                 PlayerPopoverRow(title: s.quality ?? "自动", detail: Self.detail(s), selected: s == chosen, id: "player.stream") { onPick(s) }

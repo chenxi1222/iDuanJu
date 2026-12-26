@@ -1255,23 +1255,55 @@ struct PlayerScreen: View {
         return nil
     }
 
-    /// 斗鱼画质档（当前房间的 multirates）；其他平台/电视为空。
-    private var douyuRoomId: String? {
-        guard Self.livePlatform(seriesId: series.seriesId) == .douyu,
-              let i = co.current, co.episodes.indices.contains(i)
-        else { return nil }
-        return co.episodes[i].vid
+    /// 直播画质/线路面板 key：平台 "<platform>|<roomId>"，
+    /// 电视 "tv|<频道名>"；非直播为空。
+    private var livePanelKey: String? {
+        guard co.isLive, let i = co.current,
+              co.episodes.indices.contains(i) else { return nil }
+        if let platform = Self.livePlatform(seriesId: series.seriesId) {
+            return "\(platform.rawValue)|\(co.episodes[i].vid)"
+        }
+        return "tv|\(co.episodes[i].title)"
     }
 
-    private var douyuQualities: [LiveQualityOption] {
-        guard let rid = douyuRoomId else { return [] }
-        return liveQuality.options(for: rid)
+    private var liveQualities: [LiveQualityOption] {
+        guard let key = livePanelKey else { return [] }
+        return liveQuality.options(for: key)
     }
 
-    private var douyuQualityName: String? {
-        guard let rid = douyuRoomId else { return nil }
-        return douyuQualities.first(
-            where: { $0.id == liveQuality.selectedId(for: rid) })?.name
+    private var liveQualityName: String? {
+        guard let key = livePanelKey else { return nil }
+        let selected = liveQuality.selectedIds(for: key)
+        return liveQualities.first(
+            where: { $0.id.hasPrefix("q:") && selected.contains($0.id) })?.name
+    }
+
+    /// 面板选择落到对应平台的会话档位/线路，再重解析当前房间。
+    private func pickLiveQuality(_ q: LiveQualityOption) {
+        let value = String(q.id.dropFirst(2))
+        let isQuality = q.id.hasPrefix("q:")
+        switch Self.livePlatform(seriesId: series.seriesId) {
+        case .douyu:
+            if isQuality { DouyuLive.setSessionQuality(rate: value) }
+            else { DouyuLive.setSessionLine(cdn: value) }
+        case .huya:
+            if isQuality { HuyaLive.setSessionQuality(bitRate: Int64(value)) }
+            else { HuyaLive.setSessionLine(value) }
+        case .kuaishou:
+            if isQuality { KuaishouLive.setSessionQuality(name: value) }
+        case .bilibili:
+            if isQuality { BilibiliLive.setSessionQuality(qn: Int64(value)) }
+            else { BilibiliLive.setSessionLine(index: Int(value)) }
+        case .douyin:
+            if isQuality { DouyinLive.setSessionQuality(tierKey: value) }
+        case nil:
+            if !isQuality, let i = co.current,
+               co.episodes.indices.contains(i) {
+                LiveTVLineSelection.set(name: co.episodes[i].title, url: value)
+            }
+        }
+        co.reopenCurrentStream()
+        closePanel()
     }
 
     /// The bottom actions, one list for both orientations and every kind of source.
@@ -1292,11 +1324,12 @@ struct PlayerScreen: View {
         }
         if co.isLive {
             let count = co.streams[i]?.count ?? 1
-            let qualityAction = douyuQualities.isEmpty
+            let qualityAction = liveQualities.isEmpty
                 ? PlayerAction(id: "player.quality", a11y: "线路", symbol: "antenna.radiowaves.left.and.right", title: "线路",
                                value: count > 1 ? "\(count)" : nil, active: panel == .quality) { toggle(.quality) }
-                : PlayerAction(id: "player.quality", a11y: "画质", symbol: "sparkles.tv", title: "画质",
-                               value: douyuQualityName, active: panel == .quality) { toggle(.quality) }
+                : PlayerAction(id: "player.quality", a11y: "画质与线路", symbol: "sparkles.tv",
+                               title: liveQualities.contains { $0.id.hasPrefix("q:") } ? "画质" : "线路",
+                               value: liveQualityName, active: panel == .quality) { toggle(.quality) }
             var liveActions: [PlayerAction] = [
                 channels, guide, qualityAction,
                 PlayerAction(id: "player.fill", a11y: "画面比例", symbol: "aspectratio", title: "画面", value: fillScreen ? "铺满" : "适应") {
@@ -1409,16 +1442,14 @@ struct PlayerScreen: View {
         case .quality:
             ScrollView {
                 QualityPopover(streams: co.streams[i] ?? [], chosen: co.chosen[i], sources: sourceRows,
-                               streamsTitle: !douyuQualities.isEmpty ? "画质" : co.isLive ? "线路" : longForm ? series.source.streamSectionTitle : "画质",
+                               streamsTitle: !liveQualities.isEmpty ? "画质与线路" : co.isLive ? "线路" : longForm ? series.source.streamSectionTitle : "画质",
                                lines: co.lines, lineIndex: co.lineIndex,
                                onLine: { idx in co.selectLine(idx); closePanel() },
-                               liveQualities: douyuQualities,
-                               liveQualitySelectedId: douyuRoomId.map { liveQuality.selectedId(for: $0) } ?? "",
-                               onPickLiveQuality: { q in
-                                   DouyuLive.setSessionQuality(rate: q.id)
-                                   co.reopenCurrentStream()
-                                   closePanel()
-                               }) { s in
+                               liveQualities: liveQualities,
+                               liveQualitySelectedIds: livePanelKey.map {
+                                   liveQuality.selectedIds(for: $0)
+                               } ?? [],
+                               onPickLiveQuality: { q in pickLiveQuality(q) }) { s in
                     co.choose(s, for: i); closePanel()
                 }
             }.scrollIndicators(.hidden)

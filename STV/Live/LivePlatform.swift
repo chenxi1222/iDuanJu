@@ -61,10 +61,13 @@ struct LivePlayStream {
 
 /// One selectable live quality tier (斗鱼 multirates 一档）。
 struct LiveQualityOption: Identifiable, Hashable {
-    /// Platform tier id （斗鱼 rate 值，如 "3" = 超清）。
+    /// "q:<档位 id>"（斗鱼 rate、虎牙码率、哔哩 qn、快手档名、
+    /// 抖音档键）或 "l:<线路 id>"（CDN/格式/源序号）。
     let id: String
     let name: String
     let detail: String
+    /// 面板分组标题（画质 / 线路）；空 = 不分组。
+    var group: String = ""
 }
 
 /// Quality tiers per room, published by the platform client so the
@@ -76,26 +79,37 @@ struct LiveQualityOption: Identifiable, Hashable {
 @MainActor
 final class LiveQualityCenter: ObservableObject {
     static let shared = LiveQualityCenter()
-    @Published private(set) var byRoom: [String: (options: [LiveQualityOption], selectedId: String)] = [:]
-    /// Most recent publish, as a panel fallback: if the on-screen
-    /// room's entry is missing for any reason the panel must still
-    /// offer tiers (rates are session-wide anyway) instead of
-    /// showing an empty 线路 sheet.
-    private var lastPublished: (options: [LiveQualityOption], selectedId: String)?
+    /// Key is "<platform>|<roomId>" （电视 "tv|<频道名>"）: the same
+    /// room id can exist on several platforms.
+    @Published private(set) var byRoom: [String: (options: [LiveQualityOption], selectedIds: Set<String>)] = [:]
+    /// Most recent publish per platform prefix, as a panel fallback:
+    /// if the on-screen room's entry is missing (e.g. 斗鱼 publishes
+    /// under the real rid while the episode vid is the short rid)
+    /// the panel must still offer tiers instead of an empty sheet.
+    private var lastPublished: [String: (options: [LiveQualityOption], selectedIds: Set<String>)] = [:]
+
+    func publish(roomId: String, options: [LiveQualityOption], selectedIds: Set<String>) {
+        byRoom[roomId] = (options, selectedIds)
+        if !options.isEmpty {
+            lastPublished[String(roomId.split(separator: "|").first ?? "")] = (options, selectedIds)
+        }
+    }
 
     func publish(roomId: String, options: [LiveQualityOption], selectedId: String) {
-        byRoom[roomId] = (options, selectedId)
-        if !options.isEmpty { lastPublished = (options, selectedId) }
+        publish(roomId: roomId, options: options, selectedIds: [selectedId])
+    }
+
+    private func entry(for roomId: String) -> (options: [LiveQualityOption], selectedIds: Set<String>)? {
+        if let hit = byRoom[roomId], !hit.options.isEmpty { return hit }
+        return lastPublished[String(roomId.split(separator: "|").first ?? "")]
     }
 
     func options(for roomId: String) -> [LiveQualityOption] {
-        if let hit = byRoom[roomId], !hit.options.isEmpty { return hit.options }
-        return lastPublished?.options ?? []
+        entry(for: roomId)?.options ?? []
     }
 
-    func selectedId(for roomId: String) -> String {
-        if let hit = byRoom[roomId], !hit.options.isEmpty { return hit.selectedId }
-        return lastPublished?.selectedId ?? ""
+    func selectedIds(for roomId: String) -> Set<String> {
+        entry(for: roomId)?.selectedIds ?? []
     }
 }
 

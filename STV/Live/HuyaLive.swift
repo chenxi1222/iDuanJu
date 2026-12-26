@@ -178,7 +178,18 @@ enum HuyaLive {
     /// baseSteamInfoList 优先，移动站 HNF_GLOBAL_INIT 兜底。
     /// 每条线用 fm 本地重签名成 Android App 身份的 HTTPS FLV，
     /// 按服务端 iMobilePriorityRate 排序后顺序探速选线；
-    /// 默认封顶超清 2000（此前蓝光 4000 + 6 条并发探速真机卡）。
+    /// 默认封顶超清 2000（此前蓝光 4000 + 6 条并发探速真机卡）；
+    /// 面板可手动切换全部档位与 CDN 线路。
+    /// 本次运行内手动选的画质（码率，0 = 原画）；nil = 默认封顶超清。
+    private static var sessionBitRate: Int64?
+    /// 手动选的线路 "CDN|flv/hls"；nil = 探速自动选线。
+    private static var sessionLine: String?
+
+    static func setSessionQuality(bitRate: Int64?) { sessionBitRate = bitRate }
+    static func setSessionLine(_ line: String) {
+        sessionLine = line.isEmpty ? nil : line
+    }
+
     static func playStream(roomId: String) async throws -> LivePlayStream {
         var lines: [[String: Any]] = []
         var tierRows: [[String: Any]] = []
@@ -229,7 +240,24 @@ enum HuyaLive {
         var bitRate: Int64 = 0
         var lowerName = ""
         var lowerBitRate: Int64 = 0
-        if let top = tiers.first(where: { $0.rate <= 2000 }) ?? tiers.last {
+        if let want = sessionBitRate {
+            // 手动档：0 = 原画；档位不存在时回落默认封顶逻辑。
+            if want == 0 {
+                bitRate = 0
+                qualityName = "原画"
+            } else if let tier = tiers.first(where: { $0.rate == want }) {
+                bitRate = tier.rate
+                qualityName = tier.name.isEmpty ? "\(tier.rate)" : tier.name
+            }
+            // 原画的降档兜底取最高命名档，其余取更低一档。
+            if let lower = bitRate == 0 ? tiers.first
+                : tiers.first(where: { $0.rate < bitRate }) {
+                lowerBitRate = lower.rate
+                lowerName = lower.name.isEmpty ? "\(lower.rate)" : lower.name
+            }
+        }
+        if sessionBitRate == nil || (bitRate == 0 && sessionBitRate != 0),
+           let top = tiers.first(where: { $0.rate <= 2000 }) ?? tiers.last {
             bitRate = top.rate
             qualityName = top.name.isEmpty ? "\(top.rate)" : top.name
             if let lower = tiers.first(where: { $0.rate < top.rate }) {
@@ -248,6 +276,34 @@ enum HuyaLive {
             let bWeb = liveInt($1["iWebPriorityRate"])
             if aWeb != bWeb { return aWeb > bWeb }
             return liveInt($0["iLineIndex"]) < liveInt($1["iLineIndex"])
+        }
+
+        // 面板：全部画质档（含原画）+ 每条 CDN 线的 FLV/HLS。
+        var seenCdn = Set<String>()
+        let lineOptions: [LiveQualityOption] = ordered.flatMap { line -> [LiveQualityOption] in
+            let cdn = liveStr(line["sCdnType"]).uppercased()
+            guard !cdn.isEmpty, seenCdn.insert(cdn).inserted else { return [] }
+            return ["flv", "hls"].map { kind in
+                LiveQualityOption(
+                    id: "l:\(cdn)|\(kind)", name: "\(cdn) \(kind.uppercased())",
+                    detail: "", group: "线路")
+            }
+        }
+        var selected: Set<String> = ["q:\(bitRate)"]
+        if let line = sessionLine { selected.insert("l:\(line)") }
+        let panelOptions = ([LiveQualityOption(
+            id: "q:0", name: "原画", detail: "", group: "画质")]
+            + tiers.map {
+                LiveQualityOption(
+                    id: "q:\($0.rate)",
+                    name: $0.name.isEmpty ? "\($0.rate)" : $0.name,
+                    detail: String(format: "%.1f Mbps", Double($0.rate) / 1000),
+                    group: "画质")
+            } + lineOptions)
+        await MainActor.run {
+            LiveQualityCenter.shared.publish(
+                roomId: "huya|\(roomId)", options: panelOptions,
+                selectedIds: selected)
         }
 
         var candidates: [LivePlayStream] = []
@@ -309,6 +365,16 @@ enum HuyaLive {
             }
         }
         if !candidates.isEmpty {
+            // 手动选线优先，其余候选仍作轮换兜底。
+            if let want = sessionLine {
+                let parts = want.split(separator: "|")
+                if parts.count == 2,
+                   let i = candidates.firstIndex(where: {
+                       $0.qualityName.contains("\(parts[0]) \(parts[1].uppercased())")
+                   }) {
+                    return candidates[i]
+                }
+            }
             let index = nextCandidateIndex(roomId: roomId, count: candidates.count)
             return candidates[index]
         }

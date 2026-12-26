@@ -217,7 +217,9 @@ enum DouyinLive {
             let flv = unescape(firstCapture(
                 #"\\"(?:FULL_HD1|ORIGION|HD1)\\":\\"(https?:.*?)\\""#, in: block))
             if !flv.isEmpty {
-                streamCache[roomId] = (url: fixURL(flv), at: Date())
+                streamCache[roomId] = (url: fixURL(flv),
+                                       tiers: [("FULL_HD1", fixURL(flv))],
+                                       at: Date())
             }
             rooms.append(LiveRoomItem(
                 platform: .douyin, roomId: roomId,
@@ -280,13 +282,79 @@ enum DouyinLive {
     // MARK: - 播放地址
 
     /// 列表缓存的流地址（30 分钟内优先，与快手同路）。
-    private static var streamCache: [String: (url: String, at: Date)] = [:]
+    /// tiers 为全部档位（档键 -> 地址），供面板手动切换。
+    private static var streamCache: [String: (url: String, tiers: [(key: String, url: String)], at: Date)] = [:]
+
+    /// 本次运行内手动选的档键（FULL_HD1/HD1/SD1…）；nil = 默认 HD1 优先。
+    private static var sessionTierKey: String?
+
+    static func setSessionQuality(tierKey: String) {
+        sessionTierKey = tierKey.isEmpty ? nil : tierKey
+    }
+
+    private static func tierName(_ key: String) -> String {
+        switch key {
+        case "ORIGION", "ORIGIN": return "原画"
+        case "FULL_HD1": return "蓝光"
+        case "HD1", "HD": return "超清"
+        case "SD2": return "高清"
+        case "SD1", "SD": return "流畅"
+        default: return key
+        }
+    }
+
+    /// stream_url 全部档位：FLV 优先、同档不重复 HLS。
+    private static func tiers(
+        from su: [String: Any]
+    ) -> [(key: String, url: String)] {
+        let order = ["ORIGION", "ORIGIN", "FULL_HD1", "HD1", "HD", "SD2", "SD1", "SD"]
+        var result: [(key: String, url: String)] = []
+        var seen = Set<String>()
+        for mapKey in ["flv_pull_url", "hls_pull_url_map"] {
+            let map = liveDict(su[mapKey])
+            for key in order + map.keys.sorted() {
+                let url = liveStr(map[key])
+                guard !url.isEmpty, seen.insert(key).inserted else { continue }
+                result.append((key, fixURL(url)))
+            }
+        }
+        if result.isEmpty {
+            let hls = liveStr(su["hls_pull_url"])
+            if !hls.isEmpty { result.append(("HD1", fixURL(hls))) }
+        }
+        return result
+    }
+
+    /// 选档：手动档 > HD1 > FULL_HD1 > SD2 > SD1 > 原画；
+    /// 全部档位发给面板。
+    private static func pickTier(
+        roomId: String, tiers: [(key: String, url: String)]
+    ) async -> (key: String, url: String)? {
+        guard !tiers.isEmpty else { return nil }
+        let preference = ["HD1", "FULL_HD1", "SD2", "SD1", "ORIGION", "ORIGIN"]
+        let picked = sessionTierKey.flatMap { key in
+            tiers.first { $0.key == key }
+        } ?? preference.lazy.compactMap { key in
+            tiers.first { $0.key == key }
+        }.first ?? tiers[0]
+        let options = tiers.map {
+            LiveQualityOption(id: "q:\($0.key)", name: tierName($0.key),
+                              detail: $0.key, group: "画质")
+        }
+        await MainActor.run {
+            LiveQualityCenter.shared.publish(
+                roomId: "douyin|\(roomId)", options: options,
+                selectedIds: ["q:\(picked.key)"])
+        }
+        return picked
+    }
     /// roomId -> web_rid（enter 接口用）。
     private static var webRids: [String: String] = [:]
 
     private static func cacheStream(roomId: String, streamURL: [String: Any]) {
+        let all = tiers(from: streamURL)
         guard let url = extractStreamURL(streamURL) else { return }
-        streamCache[roomId] = (url: url, at: Date())
+        streamCache[roomId] = (url: url, tiers: all, at: Date())
     }
 
     /// flv_pull_url 多档优先 HD1（720P 级，默认不拉原画），
@@ -313,9 +381,10 @@ enum DouyinLive {
         guard !rid.isEmpty else { throw LivePlatformError("抖音房间号无效") }
         if let cached = streamCache[rid],
            Date().timeIntervalSince(cached.at) < 1800,
-           let url = URL(string: cached.url) {
+           let picked = await pickTier(roomId: rid, tiers: cached.tiers),
+           let url = URL(string: picked.url) {
             return LivePlayStream(url: url, headers: mediaHeaders(),
-                                  qualityName: "高清")
+                                  qualityName: tierName(picked.key))
         }
         // 缓存过期/没有：web/enter → reflow/info 两域依次试。
         let webRid = webRids[rid] ?? rid
@@ -340,11 +409,14 @@ enum DouyinLive {
                 if liveInt(room["status"]) == 4 {
                     throw LivePlatformError("抖音房间未开播")
                 }
-                if let stream = extractStreamURL(liveDict(room["stream_url"])),
-                   let u = URL(string: stream) {
-                    streamCache[rid] = (url: stream, at: Date())
+                let su = liveDict(room["stream_url"])
+                if let stream = extractStreamURL(su),
+                   let picked = await pickTier(roomId: rid, tiers: tiers(from: su)),
+                   let u = URL(string: picked.url) {
+                    streamCache[rid] = (url: stream, tiers: tiers(from: su),
+                                        at: Date())
                     return LivePlayStream(url: u, headers: mediaHeaders(),
-                                          qualityName: "高清")
+                                          qualityName: tierName(picked.key))
                 }
                 lastError = LivePlatformError("抖音未返回播放地址")
             } catch let error as LivePlatformError
@@ -355,9 +427,11 @@ enum DouyinLive {
             }
         }
         // 缓存虽过期也比报错强，最后兜底用一次。
-        if let cached = streamCache[rid], let url = URL(string: cached.url) {
+        if let cached = streamCache[rid],
+           let picked = await pickTier(roomId: rid, tiers: cached.tiers),
+           let url = URL(string: picked.url) {
             return LivePlayStream(url: url, headers: mediaHeaders(),
-                                  qualityName: "高清")
+                                  qualityName: tierName(picked.key))
         }
         throw lastError ?? LivePlatformError("抖音取流失败，可能被拦截或需代理")
     }

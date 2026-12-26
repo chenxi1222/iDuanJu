@@ -214,18 +214,25 @@ enum KuaishouLive {
 
     // MARK: - 播放
 
-    /// 取签名 FLV 最高档（蓝光约 8M，不封顶）：先用列表缓存的
-    /// `playUrls`，没有再走 livedetail / 房间页现取。
+    /// 本次运行内手动选的画质档名；nil = 最高档。
+    private static var sessionQualityName: String?
+
+    static func setSessionQuality(name: String) {
+        sessionQualityName = name.isEmpty ? nil : name
+    }
+
+    /// 取签名 FLV（默认最高档，蓝光约 8M 不封顶；面板可手动
+    /// 切换全部档位）：先用列表缓存的 `playUrls`，没有再走
+    /// livedetail / 房间页现取。
     static func playStream(roomId: String) async throws -> LivePlayStream {
         let authorId = authorId(of: roomId)
         guard !authorId.isEmpty else { throw LivePlatformError("快手房间号无效") }
         if let raw = cachedPlayURLs(roomId: roomId),
-           let best = bestRepresentation(raw),
-           let stream = makeStream(best: best, authorId: authorId) {
+           let stream = await pickStream(raw: raw, roomId: roomId, authorId: authorId) {
             return stream
         }
         do {
-            return try await liveDetailStream(authorId: authorId)
+            return try await liveDetailStream(roomId: roomId, authorId: authorId)
         } catch let error as LivePlatformError where error.message.contains("未开播") {
             throw error
         } catch {
@@ -235,11 +242,36 @@ enum KuaishouLive {
         let liveStream = liveDict(room["liveStream"])
         let living = (room["isLiving"] as? Bool) ?? (liveInt(room["isLiving"]) == 1)
         guard living else { throw LivePlatformError("快手房间未开播") }
-        guard let best = bestRepresentation(liveStream["playUrls"]),
-              let stream = makeStream(best: best, authorId: authorId) else {
+        guard let stream = await pickStream(
+            raw: liveStream["playUrls"], roomId: roomId, authorId: authorId) else {
             throw LivePlatformError("快手未返回播放地址，房间可能未开播")
         }
         return stream
+    }
+
+    /// 全部档位发给面板，选手动档（不存在回落最高档）。
+    private static func pickStream(
+        raw: Any?, roomId: String, authorId: String
+    ) async -> LivePlayStream? {
+        let reps = representations(raw)
+        guard let best = reps.first else { return nil }
+        let picked = sessionQualityName.flatMap { name in
+            reps.first { $0.name == name }
+        } ?? best
+        let options = reps.map {
+            LiveQualityOption(
+                id: "q:\($0.name)", name: $0.name,
+                detail: $0.level > 0
+                    ? String(format: "%.1f Mbps", Double($0.level) / 1_000_000)
+                    : "",
+                group: "画质")
+        }
+        await MainActor.run {
+            LiveQualityCenter.shared.publish(
+                roomId: "kuaishou|\(roomId)", options: options,
+                selectedIds: ["q:\(picked.name)"])
+        }
+        return makeStream(best: (picked.url, picked.name), authorId: authorId)
     }
 
     private static func makeStream(
@@ -258,7 +290,7 @@ enum KuaishouLive {
     /// 为空壳（h264/hevc 均为空对象），此时抛错让调用方回落到
     /// 房间页；只有 `result=1` 且主播信息完整、未在播才算真未开播，
     /// 其余情况不下未开播结论。
-    private static func liveDetailStream(authorId: String) async throws -> LivePlayStream {
+    private static func liveDetailStream(roomId: String, authorId: String) async throws -> LivePlayStream {
         var h = headers()
         h["Referer"] = "https://live.kuaishou.com/u/\(authorId)"
         let json = try await LiveHTTP.json(
@@ -267,8 +299,8 @@ enum KuaishouLive {
         )
         let data = liveDict(json["data"])
         let liveStream = liveDict(data["liveStream"])
-        if let best = bestRepresentation(liveStream["playUrls"]),
-           let stream = makeStream(best: best, authorId: authorId) {
+        if let stream = await pickStream(
+            raw: liveStream["playUrls"], roomId: roomId, authorId: authorId) {
             return stream
         }
         let author = liveDict(data["author"])
@@ -363,15 +395,18 @@ enum KuaishouLive {
 
     /// playUrls 两种形态：房间页 `{h264:{adaptationSet:{representation:[...]}}, hevc:...}`，
     /// 列表接口 `[{adaptationSet:{representation:[...]}}]`。
-    /// 只取 h264（MPV/AVPlayer 都稳），按 level 取最高档。
-    private static func bestRepresentation(_ raw: Any?) -> (url: String, name: String)? {
+    /// 只取 h264（MPV/AVPlayer 都稳）；全部档位按 level 降序、
+    /// 同名取最高 level，供面板手动切换。
+    private static func representations(
+        _ raw: Any?
+    ) -> [(url: String, name: String, level: Int64)] {
         var descriptors: [[String: Any]] = []
         if let list = raw as? [Any] {
             descriptors = list.compactMap { $0 as? [String: Any] }
         } else if let dict = raw as? [String: Any] {
             descriptors = [dict]
         }
-        var best: (url: String, name: String, level: Int64)?
+        var all: [(url: String, name: String, level: Int64)] = []
         for descriptor in descriptors {
             var sets: [[String: Any]] = []
             for codec in ["h264", "avc"] {
@@ -387,14 +422,17 @@ enum KuaishouLive {
                     guard url.hasPrefix("http://") || url.hasPrefix("https://") else { continue }
                     let level = liveInt(rep["level"]) != 0
                         ? liveInt(rep["level"]) : liveInt(rep["bitrate"])
-                    if best == nil || level > best!.level {
-                        let name = liveStr(rep["name"])
-                        best = (url, name.isEmpty ? "最高画质" : name, level)
-                    }
+                    let name = liveStr(rep["name"])
+                    all.append((url, name.isEmpty ? "最高画质" : name, level))
                 }
             }
         }
-        guard let best else { return nil }
-        return (best.url, best.name)
+        var seen = Set<String>()
+        return all.sorted { $0.level > $1.level }
+            .filter { seen.insert($0.name).inserted }
+    }
+
+    private static func bestRepresentation(_ raw: Any?) -> (url: String, name: String)? {
+        representations(raw).first.map { ($0.url, $0.name) }
     }
 }
