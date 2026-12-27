@@ -10,15 +10,14 @@ import Combine
 /// (signed play URLs expire in minutes, so they are resolved on tap).
 
 enum LivePlatformKind: String, CaseIterable, Identifiable {
-    case douyu, huya, kuaishou, bilibili, douyin
+    case douyu, huya, kuaishou, bilibili
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .douyu: return "斗鱼"
         case .huya: return "虎牙"
         case .kuaishou: return "快手"
         case .bilibili: return "哔哩哔哩"
-        case .douyin: return "抖音"
+        case .douyu: return "斗鱼"
         }
     }
 }
@@ -61,8 +60,7 @@ struct LivePlayStream {
 
 /// One selectable live quality tier (斗鱼 multirates 一档）。
 struct LiveQualityOption: Identifiable, Hashable {
-    /// "q:<档位 id>"（斗鱼 rate、虎牙码率、哔哩 qn、快手档名、
-    /// 抖音档键）或 "l:<线路 id>"（CDN/格式/源序号）。
+    /// "q:<档位 id>"（斗鱼 rate、虎牙码率、哔哩 qn、快手档名）或 "l:<线路 id>"（CDN/格式/源序号）。
     let id: String
     let name: String
     let detail: String

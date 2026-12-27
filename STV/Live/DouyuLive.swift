@@ -201,8 +201,12 @@ enum DouyuLive {
         sessionQualityRate = rate.isEmpty ? nil : rate
     }
 
-    /// 本次运行内手动选的线路（cdn 值）；nil = 自动轮换。
+    /// 本次运行内手动选的线路（cdn 值）；nil = 本地直连默认
+    /// （自动轮换 CDN）。特殊值 directLine / relayLine 是面板里
+    /// 「本地直连 / VPS中转」两个选项，不是 CDN 名。
     private static var sessionLineCdn: String?
+    private static let directLine = "__direct__"
+    private static let relayLine = "__relay__"
 
     static func setSessionLine(cdn: String) {
         sessionLineCdn = cdn.isEmpty ? nil : cdn
@@ -219,7 +223,14 @@ enum DouyuLive {
                 detail: tier.bit > 0
                     ? String(format: "%.1f Mbps", Double(tier.bit) / 1000) : "",
                 group: "画质")
-        } + lines.filter { !$0.cdn.isEmpty }.map { line in
+        } + [
+            LiveQualityOption(
+                id: "l:\(directLine)", name: "本地直连",
+                detail: "默认", group: "线路"),
+            LiveQualityOption(
+                id: "l:\(relayLine)", name: "VPS中转",
+                detail: "douyu.weidc.cc.cd", group: "线路"),
+        ] + lines.filter { !$0.cdn.isEmpty }.map { line in
             LiveQualityOption(
                 id: "l:\(line.cdn)",
                 name: line.name.isEmpty ? line.cdn : line.name,
@@ -228,9 +239,7 @@ enum DouyuLive {
     }
 
     private static func panelSelected(rate: String) -> Set<String> {
-        var ids: Set<String> = ["q:\(rate)"]
-        if let cdn = sessionLineCdn { ids.insert("l:\(cdn)") }
-        return ids
+        ["q:\(rate)", "l:\(sessionLineCdn ?? directLine)"]
     }
 
     /// 手动选线时从该线开始轮换，其余线仍作失败兜底。
@@ -273,14 +282,20 @@ enum DouyuLive {
     static func playStream(roomId: String) async throws -> LivePlayStream {
         let rid = roomId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rid.isEmpty else { throw LivePlatformError("斗鱼房间号无效") }
-        // 本地签名直连优先（getEncryption + getH5PlayV1，
+        // 默认本地签名直连优先（getEncryption + getH5PlayV1，
         // 参考 live-a3r / pure_live）：失败回退美国 VPS 中转
         // （中转真机验证不卡，保留兜底），再失败走下面旧
-        // JS 签名直连。
+        // JS 签名直连。面板手动选「VPS中转」时中转优先，
+        // 中转失败再回退本地直连。
+        if sessionLineCdn == relayLine,
+           let relayed = try? await relayStream(roomId: rid) {
+            return relayed
+        }
         if let local = try? await localSignedStream(roomId: rid) {
             return local
         }
-        if let relayed = try? await relayStream(roomId: rid) {
+        if sessionLineCdn != relayLine,
+           let relayed = try? await relayStream(roomId: rid) {
             return relayed
         }
         let did = deviceId()
@@ -553,8 +568,15 @@ enum DouyuLive {
                 options: tiers.map {
                     LiveQualityOption(id: "q:\($0.rate)", name: $0.name,
                                       detail: "", group: "画质")
-                },
-                selectedIds: panelSelected(rate: rate))
+                } + [
+                    LiveQualityOption(
+                        id: "l:\(directLine)", name: "本地直连",
+                        detail: "默认", group: "线路"),
+                    LiveQualityOption(
+                        id: "l:\(relayLine)", name: "VPS中转",
+                        detail: "douyu.weidc.cc.cd", group: "线路"),
+                ],
+                selectedIds: ["q:\(rate)", "l:\(relayLine)"])
         }
         let json = try await LiveHTTP.json(
             url: "https://douyu.weidc.cc.cd/start?room=\(LiveHTTP.enc(rid))&rate=\(rate)",

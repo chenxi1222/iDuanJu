@@ -1283,9 +1283,6 @@ struct PlayerScreen: View {
         let value = String(q.id.dropFirst(2))
         let isQuality = q.id.hasPrefix("q:")
         switch Self.livePlatform(seriesId: series.seriesId) {
-        case .douyu:
-            if isQuality { DouyuLive.setSessionQuality(rate: value) }
-            else { DouyuLive.setSessionLine(cdn: value) }
         case .huya:
             if isQuality { HuyaLive.setSessionQuality(bitRate: Int64(value)) }
             else { HuyaLive.setSessionLine(value) }
@@ -1294,8 +1291,9 @@ struct PlayerScreen: View {
         case .bilibili:
             if isQuality { BilibiliLive.setSessionQuality(qn: Int64(value)) }
             else { BilibiliLive.setSessionLine(index: Int(value)) }
-        case .douyin:
-            if isQuality { DouyinLive.setSessionQuality(tierKey: value) }
+        case .douyu:
+            if isQuality { DouyuLive.setSessionQuality(rate: value) }
+            else { DouyuLive.setSessionLine(cdn: value) }
         case nil:
             if !isQuality, let i = co.current,
                co.episodes.indices.contains(i) {
