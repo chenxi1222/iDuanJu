@@ -720,7 +720,14 @@ struct LiveHomeView: View {
         if loading { return }
         loading = true
         defer { loading = false }
-        let fetched = await LivePlaylist.loadChannels(force: force)
+        // 电视插件优先（清单改版只更新插件），失败回退内置 GNTV。
+        var fetched: [LiveChannel] = []
+        if LivePluginBridge.activeTVPluginID != nil {
+            fetched = (try? await LivePluginBridge.tvChannels()) ?? []
+        }
+        if fetched.isEmpty {
+            fetched = await LivePlaylist.loadChannels(force: force)
+        }
         if fetched.isEmpty {
             error = "频道清单拉取失败"
         } else {

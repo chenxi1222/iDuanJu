@@ -129,6 +129,7 @@ final class PluginStore: ObservableObject {
         if let data = try? Data(contentsOf: indexURL), let list = try? JSONDecoder().decode([InstalledPlugin].self, from: data) { plugins = list }
         subscriptions = d.data(forKey: Self.subsKey).flatMap { try? JSONDecoder().decode([PluginSubscription].self, from: $0) } ?? []
         publish()
+        installBundledLivePluginsIfNeeded()
         #if DEBUG
         DebugPlugins.seedIfRequested(self)
         #endif
@@ -160,6 +161,18 @@ final class PluginStore: ObservableObject {
     }
 
     func plugin(_ id: String) -> InstalledPlugin? { plugins.first { $0.id == id } }
+
+    /// 内置默认直播插件（Resources/Plugins/live-*.idjplugin）：没装过就
+    /// 自动装上，直播页开箱走插件；订阅里有新版时按订阅更新覆盖。
+    /// 用户停用后记录保留、不会被重新启用；删除后下次启动会装回内置版。
+    private func installBundledLivePluginsIfNeeded() {
+        for b in PluginInstaller.bundled() where b.manifest.type == .live {
+            guard plugin(b.manifest.id) == nil else { continue }
+            if let pending = try? PluginInstaller.prepare(bundle: b.data, origin: "内置") {
+                try? commit(pending)
+            }
+        }
+    }
 
     /// Installed plugins the current gate lets the user see (adult ones only after the 片源管理 lock is open).
     /// Non-adult plugins always sort before adult plugins while preserving install order within each tier.

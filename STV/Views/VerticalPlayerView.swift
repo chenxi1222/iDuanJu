@@ -1282,6 +1282,9 @@ struct PlayerScreen: View {
     private func pickLiveQuality(_ q: LiveQualityOption) {
         let value = String(q.id.dropFirst(2))
         let isQuality = q.id.hasPrefix("q:")
+        if let platform = Self.livePlatform(seriesId: series.seriesId), !isQuality {
+            LivePluginBridge.setSessionStream(platform: platform, name: value)
+        }
         switch Self.livePlatform(seriesId: series.seriesId) {
         case .huya:
             if isQuality { HuyaLive.setSessionQuality(bitRate: Int64(value)) }
