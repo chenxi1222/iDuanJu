@@ -194,19 +194,27 @@ struct MangaHomeView: View {
                     Text("漫画").dsFont(24, .heavy, relativeTo: .title2).foregroundStyle(STVTheme.text)
                         .frame(height: 40, alignment: .bottom)
                 } else {
-                    UnderlineTabs(
-                        items: sources,
-                        selection: Binding(
-                            get: { source ?? sources[0] },
-                            set: { new in if new != source { category = nil; items = []; searching = nil; query = ""; source = new } }
-                        ),
-                        label: \.label,
-                        small: sources.count > 2,
-                        idPrefix: "manga.source"
-                    )
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            UnderlineTabs(
+                                items: sources,
+                                selection: Binding(
+                                    get: { source ?? sources[0] },
+                                    set: { new in if new != source { category = nil; items = []; searching = nil; query = ""; source = new } }
+                                ),
+                                label: \.label,
+                                small: sources.count > 2,
+                                idPrefix: "manga.source"
+                            )
+                            .padding(.horizontal, 16)
+                        }
+                        .compatScrollBounceBasedOnSize(axes: .horizontal)
+                        .onChange(of: source) { _, new in
+                            if let new { withAnimation { proxy.scrollTo(new, anchor: .center) } }
+                        }
+                    }
                 }
             }
-            .padding(.horizontal, 16)
             if searching == nil, let prov = activeProvider, source != nil { categoryRow(prov) }
         }
     }

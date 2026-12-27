@@ -234,6 +234,7 @@ struct UnderlineTabs<T: Hashable>: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("\(idPrefix).\(label(it))")
                 .accessibilityAddTraits(on ? .isSelected : [])
+                .id(it)
             }
         }
         .frame(height: small ? 34 : 40, alignment: small ? .center : .bottom)
