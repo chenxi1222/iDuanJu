@@ -64,10 +64,14 @@ extension PlaybackCoordinator {
     }
 
     func handlePiPWillStart() {
+        backgroundPiPGraceTask?.cancel()
+        backgroundPiPGraceTask = nil
         restoringPiP = false
         pipRestoreGraceUntil = .distantPast
         pipActive = true
+        engine.setBackgroundAudioOnly(false)
         engine.setPiPActive(true)
+        setPrefetchPaused(false)
         if pausedByBackground {
             pausedByBackground = false
             setPaused(false)
@@ -76,11 +80,21 @@ extension PlaybackCoordinator {
 
     func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
         guard controller === pip else { return }
+        handlePiPFailedToStart(error)
+    }
+
+    func handlePiPFailedToStart(_ error: Error? = nil) {
+        backgroundPiPGraceTask?.cancel()
+        backgroundPiPGraceTask = nil
         pipActive = false
         restoringPiP = false
         engine.setPiPActive(false)
         continuePiP = false
-        if !backgrounded { pipError = error.localizedDescription }
+        if backgrounded {
+            applyBackgroundFallbackIfNotInPiP()
+        } else if let error {
+            pipError = error.localizedDescription
+        }
     }
 
     func pictureInPictureControllerWillStopPictureInPicture(_ controller: AVPictureInPictureController) {
@@ -136,30 +150,77 @@ extension PlaybackCoordinator {
         }
     }
 
+    /// True when the active engine has an inline PiP controller that can auto-start on backgrounding.
+    var canAutoStartPiPOnBackground: Bool {
+        guard pipPossible else { return false }
+        if let pip { return pip.canStartPictureInPictureAutomaticallyFromInline }
+        return true
+    }
+
     func didEnterBackground() {
         backgrounded = true
         save(force: true)
         LibraryStore.shared.flush()
-        let allowBackgroundAudio = UserDefaults.standard.bool(forKey: "stv.player.backgroundPlay")
-        if !pipActive && !continuePiP && pip?.isPictureInPictureActive != true && !paused {
-            if allowBackgroundAudio {
-                pausedByBackground = false
-                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-                try? AVAudioSession.sharedInstance().setActive(true)
-                engine.setBackgroundAudioOnly(true)
-                setPrefetchPaused(true)
-            } else {
-                setPaused(true)
-                pausedByBackground = true
-            }
-        } else {
+        backgroundPiPGraceTask?.cancel()
+        backgroundPiPGraceTask = nil
+        guard !pipActive && !continuePiP && pip?.isPictureInPictureActive != true && !paused else {
             pausedByBackground = false
             if !pipActive && !continuePiP { setPrefetchPaused(true) }
+            return
+        }
+        // When inline auto-PiP is eligible, defer pausing or detaching `AVPlayerLayer.player`
+        // briefly so iOS can fire `pictureInPictureControllerWillStartPictureInPicture` without
+        // seeing `rate == 0` or a nil `playerLayer.player` (which aborts automatic PiP).
+        if canAutoStartPiPOnBackground {
+            pausedByBackground = false
+            let lease = PlaybackBackgroundLease()
+            let delay = backgroundPiPGraceDuration
+            backgroundPiPGraceTask = Task { [weak self] in
+                defer { lease.end() }
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self, !self.teardownCompleted, self.backgrounded else { return }
+                self.backgroundPiPGraceTask = nil
+                self.applyBackgroundFallbackIfNotInPiP()
+            }
+            return
+        }
+        applyBackgroundFallbackIfNotInPiP()
+    }
+
+    private func applyBackgroundFallbackIfNotInPiP() {
+        guard backgrounded, !pipActive, !continuePiP, pip?.isPictureInPictureActive != true else {
+            pausedByBackground = false
+            if !pipActive && !continuePiP { setPrefetchPaused(true) }
+            return
+        }
+        let hasError = current.flatMap { errors[$0] } != nil
+        guard wantsPlayback, !interrupted, !hasError else {
+            pausedByBackground = false
+            setPrefetchPaused(true)
+            return
+        }
+        let allowBackgroundAudio = UserDefaults.standard.bool(forKey: "stv.player.backgroundPlay")
+        if allowBackgroundAudio {
+            pausedByBackground = false
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+            try? AVAudioSession.sharedInstance().setActive(true)
+            engine.setBackgroundAudioOnly(true)
+            if readyIndex != nil, engine.isPaused {
+                transportPaused = false
+                play()
+            }
+            setPrefetchPaused(true)
+            publishNowPlaying()
+        } else {
+            setPaused(true)
+            pausedByBackground = true
         }
     }
 
     /// Fires before the foreground frame is composited so the inline player never flashes the PiP placeholder pill.
     func willEnterForeground() {
+        backgroundPiPGraceTask?.cancel()
+        backgroundPiPGraceTask = nil
         LocalHLSProxy.shared.ensureListeningAsync()
         engine.setBackgroundAudioOnly(false)
         if pip?.isPictureInPictureActive == true || pipActive {
@@ -195,6 +256,8 @@ extension PlaybackCoordinator {
     }
 
     func didBecomeActive() {
+        backgroundPiPGraceTask?.cancel()
+        backgroundPiPGraceTask = nil
         clockAnchor = nil
         LocalHLSProxy.shared.ensureListeningAsync()
         let shouldResumeFromBackground = pausedByBackground
@@ -229,6 +292,7 @@ extension PlaybackCoordinator {
         reconcileTransportStateOnForeground()
         // Keep `restoringPiP` intact if `willEnterForeground` / `restoreUserInterface` already started
         // stopping PiP; `pictureInPictureControllerDidStopPictureInPicture` will consume and clear it.
+        if wantsPlayback, !interrupted { setPrefetchPaused(false) }
         resumeIfRequested()
         guard wasBackgrounded || restoringPiP || shouldResumeFromBackground else { return }
         // Engine foreground restoration may itself be asynchronous. Reconcile once afterwards,

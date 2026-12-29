@@ -323,6 +323,9 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
     var splitBrainPlayTicks: Int = 0
     /// True if `didEnterBackground()` auto-paused before an automatic PiP start callback arrived.
     var pausedByBackground = false
+    /// Deferred background pause / audio-only fallback while giving iOS a brief window to start inline auto-PiP.
+    var backgroundPiPGraceTask: Task<Void, Never>?
+    var backgroundPiPGraceDuration: Duration = .milliseconds(450)
     var backgrounded = false
     @Published var interrupted = false
     var recoverInterruptedTransport = false
@@ -478,6 +481,8 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
         watchdog = nil
         sleepTimerTask?.cancel()
         sleepTimerTask = nil
+        backgroundPiPGraceTask?.cancel()
+        backgroundPiPGraceTask = nil
         mediaPrefetchTask?.cancel()
         mediaPrefetchTask = nil
         sleepMode = 0
