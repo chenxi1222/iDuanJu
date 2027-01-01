@@ -550,10 +550,13 @@ private struct LivePlatformPlayerView: View {
     let start: LiveRoomItem
 
     var body: some View {
-        // 电台播放页仿 Apple 电台：竖屏大封面 + 台名（封面经 series.cover /
-        // 每集 media logo 交给播放器，见 VerticalPlayerView 的 radioArtwork）；
-        // 取流仍走插件 play，频道列表即当前台列表，可上下切台。
-        let isRadio = platform == .radio
+        // 电台走专用纯音频播放页（借音乐模块 AVPlayer 能力，见
+        // RadioPlayerView）；其余直播走视频播放器。
+        if platform == .radio {
+            let startIndex = rooms.firstIndex(where: { $0.id == start.id }) ?? 0
+            return AnyView(RadioPlayerView(stations: rooms, startIndex: startIndex))
+        }
+        let isRadio = false
         let startCover = start.cover.isEmpty ? start.avatar : start.cover
         let series = HGSeries(source: .liveTV, seriesId: "platform-\(platform.rawValue)",
                               title: isRadio ? "电台" : "\(platform.title)直播",
@@ -575,7 +578,7 @@ private struct LivePlatformPlayerView: View {
         let list = rooms
         let kind = platform
         let startIndex = rooms.firstIndex(where: { $0.id == start.id }) ?? 0
-        return PlayerScreen(series: series, startIndex: startIndex, detail: detail, resolve: { i in
+        return AnyView(PlayerScreen(series: series, startIndex: startIndex, detail: detail, resolve: { i in
             guard list.indices.contains(i) else { throw LivePlatformError(kind == .radio ? "电台不存在" : "直播间不存在") }
             // 取流只走插件 streams（画质/线路面板由此发布），不回退原生。
             let stream = try await LivePluginBridge.playStream(platform: kind, roomId: list[i].roomId)
@@ -592,7 +595,7 @@ private struct LivePlatformPlayerView: View {
             }
             // 斗鱼 FLV 不走分片代理（直播流不支持 Range），直连+头。
             return .remote(stream.url, stream.headers)
-        })
+        }))
     }
 
     private static func logoJSON(_ logo: String) -> String? {
