@@ -26,6 +26,9 @@ struct LivePlatformView: View {
     @State private var radioFavorites: Set<String> = Set(
         UserDefaults.standard.stringArray(forKey: "stv.live.radio.favoriteStations") ?? [])
     @State private var showRadioFavoritesOnly = false
+    /// 电台正在播放单例：右上角图标据此判断能否点回播放页。
+    @ObservedObject private var radioPlayer = RadioPlayerModel.shared
+    @State private var showRadioNowPlaying = false
 
     private var isRadio: Bool { platform == .radio }
     /// 电台列表实际展示行（收藏筛选为本地过滤，不额外请求插件）。
@@ -105,6 +108,9 @@ struct LivePlatformView: View {
         }
         .navigationDestination(item: $playing) { room in
             LivePlatformPlayerView(platform: platform, rooms: rooms, start: room)
+        }
+        .navigationDestination(isPresented: $showRadioNowPlaying) {
+            RadioPlayerView(resumingNowPlaying: true)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live.platform.\(platform.rawValue)")
@@ -229,12 +235,22 @@ struct LivePlatformView: View {
                         .foregroundStyle(STVTheme.secondary)
                 }
                 Spacer(minLength: 0)
-                Image(systemName: "radio.fill")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(STVTheme.onAccent)
-                    .frame(width: 46, height: 46)
-                    .background(STVTheme.accent, in: Circle())
-                    .accessibilityHidden(true)
+                // 右上角电台图标：有正在播放的电台时点一下返回播放页；
+                // 没有在播时只是装饰，不可点。
+                Button {
+                    if radioPlayer.hasNowPlaying { showRadioNowPlaying = true }
+                } label: {
+                    Image(systemName: "radio.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(STVTheme.onAccent)
+                        .frame(width: 46, height: 46)
+                        .background(STVTheme.accent, in: Circle())
+                        .opacity(radioPlayer.hasNowPlaying ? 1 : 0.45)
+                }
+                .buttonStyle(PressScale(scale: 0.94))
+                .disabled(!radioPlayer.hasNowPlaying)
+                .accessibilityIdentifier("live.radio.nowPlaying")
+                .accessibilityLabel(radioPlayer.hasNowPlaying ? "返回正在播放的电台" : "电台")
             }
             Rectangle().fill(STVTheme.hairline).frame(height: 0.5)
         }

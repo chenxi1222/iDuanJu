@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVFoundation
 import MediaPlayer
 
@@ -26,6 +27,10 @@ final class RadioPlayerModel: ObservableObject {
     }
 
     var station: LiveRoomItem? { stations.indices.contains(index) ? stations[index] : nil }
+
+    /// 是否有正在播放（或已暂停/加载中）的电台，供电台页右上角
+    /// 图标判断能否点回正在播放页。
+    var hasNowPlaying: Bool { station != nil && player.currentItem != nil }
 
     private var remoteRegistered = false
     func configure(stations: [LiveRoomItem], startIndex: Int) {
@@ -160,11 +165,22 @@ final class RadioPlayerModel: ObservableObject {
 struct RadioPlayerView: View {
     @StateObject private var model: RadioPlayerModel
     @Environment(\.dismiss) private var dismiss
+    /// 从列表点台进入时自动开播；从电台页图标返回正在播放时
+    /// 不重新加载、不打断当前播放（暂停状态也保持）。
+    private let autoStart: Bool
 
     init(stations: [LiveRoomItem], startIndex: Int) {
         let shared = RadioPlayerModel.shared
         shared.configure(stations: stations, startIndex: startIndex)
         _model = StateObject(wrappedValue: shared)
+        autoStart = true
+    }
+
+    /// 返回正在播放的电台：沿用单例现有的台单与位置，不 configure，
+    /// 避免当前列表与正在播放的台不一致时被切台。
+    init(resumingNowPlaying: Bool) {
+        _model = StateObject(wrappedValue: RadioPlayerModel.shared)
+        autoStart = false
     }
 
     var body: some View {
@@ -250,6 +266,10 @@ struct RadioPlayerView: View {
                         Image(systemName: "forward.fill").font(.system(size: 30)).foregroundStyle(.white)
                     }
                 }
+                // 音量条（仿 Apple 电台）：控制按钮下方，MPVolumeView
+                // 直接调系统音量，硬件按键/控制中心改动自动同步。
+                RadioSystemVolumeBar()
+                    .padding(.horizontal, 12)
                 Spacer()
             }
             .padding(.horizontal, 20)
@@ -257,7 +277,93 @@ struct RadioPlayerView: View {
         }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
-        .onAppear { model.start() }
+        .onAppear { if autoStart { model.start() } }
         // 退出页面不停止：后台继续播放，锁屏/控制中心可暂停切台。
+    }
+}
+
+/// 系统音量条（仿 Apple Music / Apple 电台细胶囊样式）：底层是
+/// MPVolumeView，拖动直接改系统音量，硬件按键与控制中心同步回显；
+/// 音乐模块里的同款实现随 Music/** 排除编译，故电台页自带一份。
+private struct RadioSystemVolumeBar: View {
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "speaker.fill")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .frame(width: 14)
+            #if targetEnvironment(simulator)
+            // 模拟器 MPVolumeView 滑杆不可用，给静态示意条占位。
+            Capsule().fill(.white.opacity(0.24))
+                .overlay(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.92))
+                        .frame(width: 120)
+                }
+                .frame(height: 6)
+                .frame(maxWidth: .infinity)
+                .frame(height: 28)
+            #else
+            VolumeBridge()
+                .frame(maxWidth: .infinity)
+                .frame(height: 28)
+            #endif
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .frame(width: 16)
+        }
+        .frame(height: 30)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("系统音量")
+    }
+
+    private struct VolumeBridge: UIViewRepresentable {
+        func makeUIView(context: Context) -> CompactVolumeView { CompactVolumeView() }
+        func updateUIView(_ uiView: CompactVolumeView, context: Context) {}
+        @available(iOS 16.0, *)
+        func sizeThatFits(_ proposal: ProposedViewSize, uiView: CompactVolumeView, context: Context) -> CGSize? {
+            CGSize(width: proposal.width ?? 220, height: min(proposal.height ?? 30, 32))
+        }
+    }
+
+    private final class CompactVolumeView: MPVolumeView {
+        init() {
+            super.init(frame: CGRect(x: 0, y: 0, width: 220, height: 30))
+            backgroundColor = .clear
+            showsRouteButton = false
+            showsVolumeSlider = true
+            let minImg = Self.capsule(height: 6, color: .white)
+            let maxImg = Self.capsule(height: 6, color: UIColor.white.withAlphaComponent(0.24))
+            let clearThumb = UIImage()
+            let dotThumb = Self.dot(diameter: 14)
+            for st: UIControl.State in [.normal, .highlighted, .disabled] {
+                setMinimumVolumeSliderImage(minImg, for: st)
+                setMaximumVolumeSliderImage(maxImg, for: st)
+                setVolumeThumbImage(st == .highlighted ? dotThumb : clearThumb, for: st)
+            }
+            subviews.compactMap { $0 as? UISlider }.first?.accessibilityLabel = "系统音量"
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func volumeSliderRect(forBounds bounds: CGRect) -> CGRect { bounds }
+
+        private static func capsule(height: CGFloat, color: UIColor) -> UIImage {
+            let sz = CGSize(width: height * 2 + 1, height: height)
+            return UIGraphicsImageRenderer(size: sz).image { _ in
+                color.setFill()
+                UIBezierPath(roundedRect: CGRect(origin: .zero, size: sz), cornerRadius: height * 0.5).fill()
+            }.resizableImage(withCapInsets: UIEdgeInsets(top: 0, left: height, bottom: 0, right: height))
+        }
+
+        private static func dot(diameter: CGFloat) -> UIImage {
+            let sz = CGSize(width: diameter + 6, height: diameter + 6)
+            return UIGraphicsImageRenderer(size: sz).image { ctx in
+                ctx.cgContext.setShadow(offset: CGSize(width: 0, height: 1), blur: 4, color: UIColor.black.withAlphaComponent(0.35).cgColor)
+                UIColor.white.setFill()
+                UIBezierPath(ovalIn: CGRect(x: 3, y: 3, width: diameter, height: diameter)).fill()
+            }
+        }
     }
 }
