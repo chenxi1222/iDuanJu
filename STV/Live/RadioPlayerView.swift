@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import AVFoundation
 import MediaPlayer
+import AVKit
 
 /// 电台专用播放页：借原版音乐模块的播放能力（AVPlayer 纯音频直连 +
 /// 后台播放 + 锁屏控制），不恢复独立音乐栏。直播视频播放器
@@ -14,6 +15,10 @@ final class RadioPlayerModel: ObservableObject {
     @Published var isPlaying = false
     @Published var isLoading = false
     @Published var errorText: String?
+    /// 睡眠定时（分钟），nil 为关闭；到点自动暂停。
+    @Published var sleepMinutes: Int?
+    @Published var sleepDeadline: Date?
+    private var sleepTask: Task<Void, Never>?
 
     static let shared = RadioPlayerModel(stations: [], startIndex: 0)
     private(set) var stations: [LiveRoomItem]
@@ -77,6 +82,36 @@ final class RadioPlayerModel: ObservableObject {
     }
 
     func retry() { loadCurrent() }
+
+    /// 列表模式点台：切到指定台并开播。
+    func play(at newIndex: Int) {
+        guard stations.indices.contains(newIndex) else { return }
+        if newIndex == index && player.currentItem != nil {
+            if !isPlaying { toggle() }
+            return
+        }
+        index = newIndex
+        loadCurrent()
+    }
+
+    /// 睡眠定时：播客式选项，到点暂停（不切台，醒来可继续播）。
+    func setSleep(minutes: Int?) {
+        sleepTask?.cancel()
+        sleepMinutes = minutes
+        guard let minutes, minutes > 0 else {
+            sleepDeadline = nil
+            return
+        }
+        let deadline = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        sleepDeadline = deadline
+        sleepTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if self.isPlaying { self.toggle() }
+            self.sleepMinutes = nil
+            self.sleepDeadline = nil
+        }
+    }
 
     private func loadCurrent() {
         guard let station else { return }
@@ -165,6 +200,7 @@ final class RadioPlayerModel: ObservableObject {
 struct RadioPlayerView: View {
     @StateObject private var model: RadioPlayerModel
     @Environment(\.dismiss) private var dismiss
+    @State private var showStationList = false
     /// 从列表点台进入时自动开播；从电台页图标返回正在播放时
     /// 不重新加载、不打断当前播放（暂停状态也保持）。
     private let autoStart: Bool
@@ -245,31 +281,51 @@ struct RadioPlayerView: View {
                     }
                 }
                 .padding(.horizontal, 28)
-                HStack(spacing: 44) {
-                    Button { model.step(-1) } label: {
-                        Image(systemName: "backward.fill").font(.system(size: 30)).foregroundStyle(.white)
-                    }
-                    Button { model.toggle() } label: {
-                        ZStack {
-                            Circle().fill(.white).frame(width: 76, height: 76)
-                            if model.isLoading {
-                                ProgressView().tint(.black)
-                            } else {
-                                Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                                    .font(.system(size: 30, weight: .bold))
-                                    .foregroundStyle(.black)
-                                    .offset(x: model.isPlaying ? 0 : 2)
+                // 播放控制行：睡眠定时放播客位置（控制行最右）。
+                ZStack {
+                    HStack(spacing: 44) {
+                        Button { model.step(-1) } label: {
+                            Image(systemName: "backward.fill").font(.system(size: 30)).foregroundStyle(.white)
+                        }
+                        Button { model.toggle() } label: {
+                            ZStack {
+                                Circle().fill(.white).frame(width: 76, height: 76)
+                                if model.isLoading {
+                                    ProgressView().tint(.black)
+                                } else {
+                                    Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                                        .font(.system(size: 30, weight: .bold))
+                                        .foregroundStyle(.black)
+                                        .offset(x: model.isPlaying ? 0 : 2)
+                                }
                             }
                         }
+                        Button { model.step(1) } label: {
+                            Image(systemName: "forward.fill").font(.system(size: 30)).foregroundStyle(.white)
+                        }
                     }
-                    Button { model.step(1) } label: {
-                        Image(systemName: "forward.fill").font(.system(size: 30)).foregroundStyle(.white)
+                    HStack {
+                        Spacer()
+                        sleepMenu
                     }
                 }
                 // 音量条（仿 Apple 播客粗滑杆）：控制按钮下方，MPVolumeView
                 // 直接调系统音量，硬件按键/控制中心改动自动同步。
                 RadioSystemVolumeBar()
                     .padding(.horizontal, 12)
+                // 底部右边：AirPlay 投放 + 列表模式。
+                HStack(spacing: 28) {
+                    Spacer()
+                    RadioAirPlayButton()
+                        .frame(width: 44, height: 44)
+                    Button { showStationList = true } label: {
+                        Image(systemName: "list.bullet")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("电台列表")
+                }
                 Spacer()
             }
             .padding(.horizontal, 20)
@@ -278,7 +334,123 @@ struct RadioPlayerView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear { if autoStart { model.start() } }
+        .sheet(isPresented: $showStationList) {
+            RadioStationListView(model: model)
+        }
         // 退出页面不停止：后台继续播放，锁屏/控制中心可暂停切台。
+    }
+}
+
+
+extension RadioPlayerView {
+    /// 睡眠定时菜单（播客式）：关闭/5/10/15/30/45/60/90 分钟，到点暂停。
+    fileprivate var sleepMenu: some View {
+        Menu {
+            Button {
+                model.setSleep(minutes: nil)
+            } label: {
+                if model.sleepMinutes == nil {
+                    Label("关闭", systemImage: "checkmark")
+                } else {
+                    Text("关闭")
+                }
+            }
+            ForEach([5, 10, 15, 30, 45, 60, 90], id: \.self) { minutes in
+                Button {
+                    model.setSleep(minutes: minutes)
+                } label: {
+                    if model.sleepMinutes == minutes {
+                        Label("\(minutes) 分钟后暂停", systemImage: "checkmark")
+                    } else {
+                        Text("\(minutes) 分钟后暂停")
+                    }
+                }
+            }
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: model.sleepMinutes == nil ? "moon.zzz" : "moon.zzz.fill")
+                    .font(.system(size: 24))
+                    .foregroundStyle(model.sleepMinutes == nil ? .white.opacity(0.85) : STVTheme.accent)
+                if let deadline = model.sleepDeadline {
+                    TimelineView(.periodic(from: .now, by: 30)) { _ in
+                        let remain = max(0, Int(deadline.timeIntervalSinceNow / 60) + 1)
+                        Text("\(remain)分")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(STVTheme.accent)
+                    }
+                }
+            }
+            .frame(width: 52, height: 52)
+        }
+        .accessibilityLabel("睡眠定时")
+    }
+}
+
+/// AirPlay 投放按钮（播客底部中间图标的功能）：选耳机/音箱输出。
+private struct RadioAirPlayButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = UIColor.white.withAlphaComponent(0.85)
+        view.activeTintColor = UIColor(STVTheme.accent)
+        view.prioritizesVideoDevices = false
+        view.accessibilityLabel = "AirPlay 投放"
+        return view
+    }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+/// 列表模式：当前台单（队列），点台切换播放，正在播放高亮。
+private struct RadioStationListView: View {
+    @ObservedObject var model: RadioPlayerModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(Array(model.stations.enumerated()), id: \.element.id) { offset, station in
+                    Button {
+                        model.play(at: offset)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 12) {
+                            let cover = station.cover.isEmpty ? station.avatar : station.cover
+                            if cover.isEmpty {
+                                Image(systemName: "radio")
+                                    .frame(width: 48, height: 48)
+                                    .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            } else {
+                                CoverView(url: cover, corner: 10, maxPixelSize: CoverPixels.thumb)
+                                    .frame(width: 48, height: 48)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(station.title.isEmpty ? station.anchor : station.title)
+                                    .font(.system(size: 16, weight: offset == model.index ? .bold : .regular))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(station.category)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            if offset == model.index {
+                                Image(systemName: model.isPlaying ? "speaker.wave.2.fill" : "pause.fill")
+                                    .foregroundStyle(STVTheme.accent)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("电台列表")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
