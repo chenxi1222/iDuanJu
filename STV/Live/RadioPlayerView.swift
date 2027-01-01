@@ -281,9 +281,7 @@ struct RadioPlayerView: View {
                     }
                 }
                 .padding(.horizontal, 28)
-                // 播放控制行：睡眠定时放播客位置（控制行最右）。
-                ZStack {
-                    HStack(spacing: 44) {
+                HStack(spacing: 44) {
                         Button { model.step(-1) } label: {
                             Image(systemName: "backward.fill").font(.system(size: 30)).foregroundStyle(.white)
                         }
@@ -303,28 +301,26 @@ struct RadioPlayerView: View {
                         Button { model.step(1) } label: {
                             Image(systemName: "forward.fill").font(.system(size: 30)).foregroundStyle(.white)
                         }
-                    }
-                    HStack {
-                        Spacer()
-                        sleepMenu
-                    }
                 }
                 // 音量条（仿 Apple 播客粗滑杆）：控制按钮下方，MPVolumeView
                 // 直接调系统音量，硬件按键/控制中心改动自动同步。
                 RadioSystemVolumeBar()
                     .padding(.horizontal, 12)
-                // 底部右边：AirPlay 投放 + 列表模式。
-                HStack(spacing: 28) {
-                    Spacer()
+                // 底部栏：睡眠定时左边、AirPlay 投放中间、列表模式右边。
+                ZStack {
+                    HStack {
+                        sleepMenu
+                        Spacer()
+                        Button { showStationList = true } label: {
+                            Image(systemName: "list.bullet")
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 52, height: 52)
+                        }
+                        .accessibilityLabel("电台列表")
+                    }
                     RadioAirPlayButton()
                         .frame(width: 44, height: 44)
-                    Button { showStationList = true } label: {
-                        Image(systemName: "list.bullet")
-                            .font(.system(size: 22, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("电台列表")
                 }
                 Spacer()
             }
