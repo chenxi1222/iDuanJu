@@ -228,49 +228,24 @@ struct LivePlatformView: View {
     // MARK: - Data (always live from the platform API)
 
     private func fetchRooms(page: Int) async throws -> (rooms: [LiveRoomItem], hasMore: Bool) {
-        // 直播插件优先（接口改版只更新插件），报错回退内置原生。
-        if LivePluginBridge.activePluginID(for: platform) != nil {
-            do {
-                if !activeSearch.isEmpty {
-                    return try await LivePluginBridge.search(platform: platform, keyword: activeSearch, page: page)
-                }
-                return try await LivePluginBridge.rooms(platform: platform, category: selectedCategory, page: page)
-            } catch is CancellationError { throw CancellationError() }
-            catch { /* 插件失败落到原生 */ }
+        // 3902 起直播只走订阅插件：没装/停用/报错都不回退原生，
+        // 删掉插件直播栏就和漫画一样没有该平台。
+        guard LivePluginBridge.activePluginID(for: platform) != nil else {
+            throw LivePlatformError("未安装\(platform.title)直播插件，请到插件页从订阅安装")
         }
         if !activeSearch.isEmpty {
-            switch platform {
-            case .huya: return try await HuyaLive.search(activeSearch, page: page)
-            case .kuaishou: return try await KuaishouLive.search(activeSearch, page: page)
-            case .bilibili: return try await BilibiliLive.search(activeSearch, page: page)
-            case .douyu: return try await DouyuLive.search(activeSearch, page: page)
-            }
+            return try await LivePluginBridge.search(platform: platform, keyword: activeSearch, page: page)
         }
-        switch platform {
-        case .huya: return try await HuyaLive.rooms(category: selectedCategory, page: page)
-        case .kuaishou: return try await KuaishouLive.rooms(category: selectedCategory, page: page)
-        case .bilibili: return try await BilibiliLive.rooms(category: selectedCategory, page: page)
-        case .douyu: return try await DouyuLive.rooms(category: selectedCategory, page: page)
-        }
+        return try await LivePluginBridge.rooms(platform: platform, category: selectedCategory, page: page)
     }
 
     private func loadCategories() async {
-        if LivePluginBridge.activePluginID(for: platform) != nil,
-           let cats = try? await LivePluginBridge.categories(platform: platform), !cats.isEmpty {
-            categories = cats
+        guard LivePluginBridge.activePluginID(for: platform) != nil,
+              let cats = try? await LivePluginBridge.categories(platform: platform) else {
+            categories = []
             return
         }
-        do {
-            switch platform {
-            case .huya: categories = try await HuyaLive.categories()
-            case .kuaishou: categories = try await KuaishouLive.categories()
-            case .bilibili: categories = try await BilibiliLive.categories()
-            case .douyu: categories = try await DouyuLive.categories()
-            }
-        } catch {
-            // Categories are an enhancement; 推荐 still works without them.
-            categories = []
-        }
+        categories = cats
     }
 
     private func reload() async {
@@ -339,18 +314,8 @@ private struct LivePlatformPlayerView: View {
         let startIndex = rooms.firstIndex(where: { $0.id == start.id }) ?? 0
         return PlayerScreen(series: series, startIndex: startIndex, detail: detail, resolve: { i in
             guard list.indices.contains(i) else { throw LivePlatformError("直播间不存在") }
-            let stream: LivePlayStream
-            if LivePluginBridge.activePluginID(for: kind) != nil,
-               let pluginStream = try? await LivePluginBridge.playStream(platform: kind, roomId: list[i].roomId) {
-                stream = pluginStream
-            } else {
-                switch kind {
-                case .huya: stream = try await HuyaLive.playStream(roomId: list[i].roomId)
-                case .kuaishou: stream = try await KuaishouLive.playStream(roomId: list[i].roomId)
-                case .bilibili: stream = try await BilibiliLive.playStream(roomId: list[i].roomId)
-                case .douyu: stream = try await DouyuLive.playStream(roomId: list[i].roomId)
-                }
-            }
+            // 取流只走插件 streams（画质/线路面板由此发布），不回退原生。
+            let stream = try await LivePluginBridge.playStream(platform: kind, roomId: list[i].roomId)
             // 走本地 HLS/FLV 代理：防盗链头（UA/Referer）由代理带给
             // 播放列表与每个分片，AVURLAssetHTTPHeaderFieldsKey 只保证
             // 首个请求；direct 直连上游，避免 Surge 等系统代理把国内

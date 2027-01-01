@@ -96,10 +96,8 @@ enum HomeSource: Hashable, Identifiable {
     var canHideFromHome: Bool { self != .discoverEmpty }
     @MainActor static var defaultAll: [HomeSource] {
         let g = SourceGate.shared
-        let sites = g.visibleSites.filter { s in
-            guard let pid = s.pluginID, s.isLivePlugin else { return true }
-            return PluginRuntime.supportsCapability(pid, "home") || PluginRuntime.supportsCapability(pid, "category")
-        }
+        // 直播插件只出现在直播栏，首页顶栏/片源不展示 type=live。
+        let sites = g.visibleSites.filter { !$0.isLivePlugin }
         // 漫画 lives in the bottom tab bar only; it is not a Home top source.
         let list: [HomeSource] = sites.isEmpty ? [.discoverEmpty] : sites.map { .site($0) }
         return list

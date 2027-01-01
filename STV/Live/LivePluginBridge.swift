@@ -1,9 +1,9 @@
 import Foundation
 
-/// 直播插件化桥接（1.0.3811）：斗鱼/虎牙/快手/哔哩哔哩/电视的分类、
-/// 房间、搜索、取流优先走已安装的 type=live JS 插件
-/// （com.idj.live.<平台>），插件缺失/停用/报错时回退内置原生实现，
-/// 这样平台接口改版只需更新插件，不用重新打包 App。
+/// 直播插件化桥接（1.0.3811，3902 改订阅版）：斗鱼/虎牙/快手/哔哩哔哩/电视的分类、
+/// 房间、搜索、取流只走已安装的 type=live JS 插件
+/// （com.idj.live.<平台>，从合并订阅安装）；插件缺失/停用/报错不回退原生，
+/// 删掉插件直播栏对应平台即消失。平台接口改版只需更新插件，不用重新打包 App。
 /// 插件契约：home/category/search 返回 {categories:[{id,name,group}],
 /// items:[{id,title,cover,author,avatar,remarks,playCount}],hasMore}，
 /// play({episodeId}) 返回 {streams:[{name,url,format,headers}]}。
@@ -14,7 +14,7 @@ enum LivePluginBridge {
     }
     static let tvPluginID = "com.idj.live.tv"
 
-    /// 已安装且启用、类型为 live 的平台插件 id；没有则 nil（走原生）。
+    /// 已安装且启用、类型为 live 的平台插件 id；没有则 nil（直播栏不显示该平台）。
     static func activePluginID(for platform: LivePlatformKind) -> String? {
         let id = pluginID(for: platform)
         guard let rec = PluginStore.snapshot(id), rec.enabled,

@@ -357,6 +357,7 @@ enum LivePlaylistError: LocalizedError {
 /// tab bar next to 漫画. Tapping a channel plays it in the app player as a live
 /// channel list, so the player's own channel/guide panels keep working.
 struct LiveHomeView: View {
+    @ObservedObject private var pluginStore = PluginStore.shared
     @State private var channels: [LiveChannel] = []
     @State private var selectedGroup: String?
     /// 中间分类：国内/港台/国外/其他；nil = 全部。
@@ -405,9 +406,23 @@ struct LiveHomeView: View {
         }
     }
 
+    /// 3902 起直播改订阅版：平台行只显示已安装且启用的 live 插件，
+    /// 删掉插件该平台就消失（和漫画一样），不再内置自动装回/原生回退。
+    private var availableSections: [LiveSection] {
+        _ = pluginStore.revision
+        return LiveSection.allCases.filter { item in
+            if item == .tv { return LivePluginBridge.activeTVPluginID != nil }
+            guard let platform = item.platform else { return false }
+            return LivePluginBridge.activePluginID(for: platform) != nil
+        }
+    }
+    private var activeSection: LiveSection? {
+        availableSections.contains(section) ? section : availableSections.first
+    }
+
     private var searchPlaceholder: String {
-        section == .tv ? "在「电视直播」\(channels.count) 个频道中搜索"
-                       : "搜索\(section.title)直播间（回车搜索）"
+        activeSection == .tv ? "在「电视直播」\(channels.count) 个频道中搜索"
+                        : "搜索\(activeSection?.title ?? "直播")直播间（回车搜索）"
     }
 
     /// 中间分类 present in the playlist, fixed order 国内/港台/国外/其他.
@@ -441,7 +456,13 @@ struct LiveHomeView: View {
 
     var body: some View {
         Group {
-            if let platform = section.platform {
+            if availableSections.isEmpty {
+                ScrollView {
+                    DSEmptyState("还没有直播插件", systemImage: "antenna.radiowaves.left.and.right",
+                                 message: "直播已改订阅版：到「我的 → 插件」添加合并订阅，安装电视/斗鱼/虎牙/快手/哔哩哔哩直播插件后，这里才会出现对应平台。删掉插件，平台也会随之消失。")
+                        .padding(.top, 80).padding(.horizontal, 16)
+                }
+            } else if let platform = activeSection?.platform {
                 LivePlatformView(platform: platform, searchQuery: query, searchNonce: searchNonce)
                     .id(platform.rawValue)
             } else {
@@ -524,7 +545,7 @@ struct LiveHomeView: View {
                     TextField(searchPlaceholder, text: $query,
                               prompt: Text(searchPlaceholder).foregroundColor(STVTheme.secondary))
                         .submitLabel(.search)
-                        .onSubmit { if section != .tv { searchNonce += 1 } }
+                        .onSubmit { if activeSection != .tv { searchNonce += 1 } }
                         .font(.system(size: 14.5)).foregroundStyle(STVTheme.text).tint(STVTheme.accent)
                         .accessibilityIdentifier("live.search.input")
                     if !query.isEmpty {
@@ -539,7 +560,7 @@ struct LiveHomeView: View {
                 .foregroundStyle(STVTheme.secondary)
                 .padding(.horizontal, 14).frame(height: 42).contentShape(Capsule())
                 .ymControlSurface(Capsule(style: .continuous), floating: true)
-                if section == .tv {
+                if activeSection == .tv {
                 // 手动刷新按钮: force-refetch the subscription now,
                 // bypassing the 6-hour cache (same as pull-to-refresh).
                 Button { Task { await load(force: true) } } label: {
@@ -579,14 +600,14 @@ struct LiveHomeView: View {
             .padding(.horizontal, 16)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 8) {
-                    ForEach(LiveSection.allCases) { item in
-                        GlassChip(title: item.title, selected: section == item, systemImage: item.icon) { section = item }
+                    ForEach(availableSections) { item in
+                        GlassChip(title: item.title, selected: activeSection == item, systemImage: item.icon) { section = item }
                     }
                 }.padding(.horizontal, 16)
             }
             .frame(height: 34)
             .compatScrollBounceBasedOnSize(axes: .horizontal)
-            if section == .tv && !channels.isEmpty {
+            if activeSection == .tv && !channels.isEmpty {
                 // 中间分类行：全部/收藏 + 国内/港台/国外/其他
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 8) {
@@ -720,16 +741,15 @@ struct LiveHomeView: View {
         if loading { return }
         loading = true
         defer { loading = false }
-        // 电视插件优先（清单改版只更新插件），失败回退内置 GNTV。
+        // 电视只走订阅插件清单，不再回退内置 GNTV。
         var fetched: [LiveChannel] = []
         if LivePluginBridge.activeTVPluginID != nil {
             fetched = (try? await LivePluginBridge.tvChannels()) ?? []
         }
         if fetched.isEmpty {
-            fetched = await LivePlaylist.loadChannels(force: force)
-        }
-        if fetched.isEmpty {
-            error = "频道清单拉取失败"
+            error = LivePluginBridge.activeTVPluginID == nil
+                ? "未安装电视直播插件，请到插件页从订阅安装"
+                : "频道清单拉取失败"
         } else {
             error = nil
             // 定时/回前台刷新只更新磁盘缓存；正在播放时不动当前列表，
