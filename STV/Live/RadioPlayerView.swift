@@ -266,7 +266,7 @@ struct RadioPlayerView: View {
                         Image(systemName: "forward.fill").font(.system(size: 30)).foregroundStyle(.white)
                     }
                 }
-                // 音量条（仿 Apple 电台）：控制按钮下方，MPVolumeView
+                // 音量条（仿 Apple 播客粗滑杆）：控制按钮下方，MPVolumeView
                 // 直接调系统音量，硬件按键/控制中心改动自动同步。
                 RadioSystemVolumeBar()
                     .padding(.horizontal, 12)
@@ -282,37 +282,36 @@ struct RadioPlayerView: View {
     }
 }
 
-/// 系统音量条（仿 Apple Music / Apple 电台细胶囊样式）：底层是
-/// MPVolumeView，拖动直接改系统音量，硬件按键与控制中心同步回显；
-/// 音乐模块里的同款实现随 Music/** 排除编译，故电台页自带一份。
+/// 系统音量条（仿 Apple 播客粗滑杆）：控制按钮下方，粗胶囊滑杆
+/// 两端内嵌喇叭图标；底层 MPVolumeView 直接调系统音量，硬件按键
+/// 与控制中心同步回显。音乐模块同款随 Music/** 排除编译，故自带。
 private struct RadioSystemVolumeBar: View {
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "speaker.fill")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.55))
-                .frame(width: 14)
+        ZStack {
             #if targetEnvironment(simulator)
-            // 模拟器 MPVolumeView 滑杆不可用，给静态示意条占位。
-            Capsule().fill(.white.opacity(0.24))
+            // 模拟器 MPVolumeView 滑杆不可用，给静态粗胶囊占位。
+            Capsule().fill(.white.opacity(0.35))
                 .overlay(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.92))
-                        .frame(width: 120)
+                    Capsule().fill(.white.opacity(0.95))
+                        .frame(width: 160)
                 }
-                .frame(height: 6)
-                .frame(maxWidth: .infinity)
                 .frame(height: 28)
             #else
             VolumeBridge()
                 .frame(maxWidth: .infinity)
-                .frame(height: 28)
+                .frame(height: 36)
             #endif
-            Image(systemName: "speaker.wave.3.fill")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.55))
-                .frame(width: 16)
+            HStack {
+                Image(systemName: "speaker.fill")
+                Spacer()
+                Image(systemName: "speaker.wave.3.fill")
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.black.opacity(0.55))
+            .padding(.horizontal, 14)
+            .allowsHitTesting(false)
         }
-        .frame(height: 30)
+        .frame(height: 36)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("系统音量")
     }
@@ -322,24 +321,23 @@ private struct RadioSystemVolumeBar: View {
         func updateUIView(_ uiView: CompactVolumeView, context: Context) {}
         @available(iOS 16.0, *)
         func sizeThatFits(_ proposal: ProposedViewSize, uiView: CompactVolumeView, context: Context) -> CGSize? {
-            CGSize(width: proposal.width ?? 220, height: min(proposal.height ?? 30, 32))
+            CGSize(width: proposal.width ?? 260, height: min(proposal.height ?? 36, 36))
         }
     }
 
     private final class CompactVolumeView: MPVolumeView {
         init() {
-            super.init(frame: CGRect(x: 0, y: 0, width: 220, height: 30))
+            super.init(frame: CGRect(x: 0, y: 0, width: 260, height: 36))
             backgroundColor = .clear
             showsRouteButton = false
             showsVolumeSlider = true
-            let minImg = Self.capsule(height: 6, color: .white)
-            let maxImg = Self.capsule(height: 6, color: UIColor.white.withAlphaComponent(0.24))
-            let clearThumb = UIImage()
-            let dotThumb = Self.dot(diameter: 14)
+            // 粗胶囊：已填充近白、未填充半透白，无滑块圆点（仿播客）。
+            let minImg = Self.capsule(height: 28, color: UIColor.white.withAlphaComponent(0.95))
+            let maxImg = Self.capsule(height: 28, color: UIColor.white.withAlphaComponent(0.35))
             for st: UIControl.State in [.normal, .highlighted, .disabled] {
                 setMinimumVolumeSliderImage(minImg, for: st)
                 setMaximumVolumeSliderImage(maxImg, for: st)
-                setVolumeThumbImage(st == .highlighted ? dotThumb : clearThumb, for: st)
+                setVolumeThumbImage(UIImage(), for: st)
             }
             subviews.compactMap { $0 as? UISlider }.first?.accessibilityLabel = "系统音量"
         }
@@ -355,15 +353,6 @@ private struct RadioSystemVolumeBar: View {
                 color.setFill()
                 UIBezierPath(roundedRect: CGRect(origin: .zero, size: sz), cornerRadius: height * 0.5).fill()
             }.resizableImage(withCapInsets: UIEdgeInsets(top: 0, left: height, bottom: 0, right: height))
-        }
-
-        private static func dot(diameter: CGFloat) -> UIImage {
-            let sz = CGSize(width: diameter + 6, height: diameter + 6)
-            return UIGraphicsImageRenderer(size: sz).image { ctx in
-                ctx.cgContext.setShadow(offset: CGSize(width: 0, height: 1), blur: 4, color: UIColor.black.withAlphaComponent(0.35).cgColor)
-                UIColor.white.setFill()
-                UIBezierPath(ovalIn: CGRect(x: 3, y: 3, width: diameter, height: diameter)).fill()
-            }
         }
     }
 }
