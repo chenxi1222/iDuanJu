@@ -42,6 +42,11 @@ enum LiveDanmaku {
         case .kuaishou: return KuaishouDanmaku.start(roomId: roomId, onMessage: onMessage, onStatus: onStatus)
         case .bilibili: return BilibiliDanmaku.start(roomId: roomId, onMessage: onMessage, onStatus: onStatus)
         case .douyu: return DouyuDanmaku.start(roomId: roomId, onMessage: onMessage, onStatus: onStatus)
+        case .douyin, .twitch, .soop, .radio:
+            // 3903 新增平台暂无原生弹幕协议：置空返回空连接，
+            // 只给状态提示，不报错、不影响播放。
+            onStatus("\(platform.title)暂不支持弹幕")
+            return LiveDanmakuConnection {}
         }
     }
 }

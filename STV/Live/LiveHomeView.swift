@@ -370,7 +370,8 @@ struct LiveHomeView: View {
     @AppStorage(LiveEPG.urlDefaultsKey) private var epgURL = LiveEPG.defaultURL
     @State private var draftEPGURL = ""
     @State private var epg: [String: [LiveProgramme]] = [:]
-    /// Flat top-level sections: 电视直播 (M3U) alongside the four platforms.
+    /// Flat top-level sections: 电视直播 (M3U) alongside the platform rows
+    /// （斗鱼/虎牙/快手/哔哩哔哩/抖音/Twitch/SOOP/电台，3903 起）.
     @State private var section: LiveSection = .tv
     @State private var searchNonce = 0
     /// Favorite channels by normalized name (stable across line/URL churn,
@@ -383,7 +384,7 @@ struct LiveHomeView: View {
     private static let favoritesKey = "stv.live.favoriteChannels"
 
     enum LiveSection: String, CaseIterable, Identifiable {
-        case tv, douyu, huya, kuaishou, bilibili
+        case tv, douyu, huya, kuaishou, bilibili, douyin, twitch, soop, radio
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -392,6 +393,10 @@ struct LiveHomeView: View {
             case .kuaishou: return "快手"
             case .bilibili: return "哔哩哔哩"
             case .douyu: return "斗鱼"
+            case .douyin: return "抖音"
+            case .twitch: return "Twitch"
+            case .soop: return "SOOP"
+            case .radio: return "电台"
             }
         }
         var platform: LivePlatformKind? { LivePlatformKind(rawValue: rawValue) }
@@ -402,6 +407,10 @@ struct LiveHomeView: View {
             case .kuaishou: return "bolt.fill"
             case .bilibili: return "play.rectangle.fill"
             case .douyu: return "fish.fill"
+            case .douyin: return "music.note"
+            case .twitch: return "gamecontroller.fill"
+            case .soop: return "play.tv.fill"
+            case .radio: return "radio.fill"
             }
         }
     }
@@ -422,6 +431,7 @@ struct LiveHomeView: View {
 
     private var searchPlaceholder: String {
         activeSection == .tv ? "在「电视直播」\(channels.count) 个频道中搜索"
+            : activeSection == .radio ? "搜索电台（回车搜索）"
                         : "搜索\(activeSection?.title ?? "直播")直播间（回车搜索）"
     }
 
@@ -459,7 +469,7 @@ struct LiveHomeView: View {
             if availableSections.isEmpty {
                 ScrollView {
                     DSEmptyState("还没有直播插件", systemImage: "antenna.radiowaves.left.and.right",
-                                 message: "直播已改订阅版：到「我的 → 插件」添加合并订阅，安装电视/斗鱼/虎牙/快手/哔哩哔哩直播插件后，这里才会出现对应平台。删掉插件，平台也会随之消失。")
+                                 message: "直播已改订阅版：到「我的 → 插件」添加合并订阅，安装电视/斗鱼/虎牙/快手/哔哩哔哩/抖音/Twitch/SOOP/电台直播插件后，这里才会出现对应平台。删掉插件，平台也会随之消失。")
                         .padding(.top, 80).padding(.horizontal, 16)
                 }
             } else if let platform = activeSection?.platform {

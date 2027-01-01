@@ -28,8 +28,10 @@ import Foundation
 /// server also occasionally sends `pingreq`; like the Dart original
 /// it is ignored, the periodic `mrkl` is the keepalive.
 ///
-/// Disconnects reconnect after 3 seconds (rotating through the six
-/// proxy ports) until the returned connection is cancelled.
+/// Disconnects reconnect with exponential backoff (3s doubling to a
+/// 30s cap, ±20% jitter; reset on open and on any received message),
+/// rotating through the six proxy ports, until the returned
+/// connection is cancelled.
 enum DouyuDanmaku {
     static func start(roomId: String,
                       onMessage: @escaping (LiveDanmakuMessage) -> Void,
@@ -68,10 +70,14 @@ private final class DouyuDanmakuClient: NSObject, URLSessionWebSocketDelegate {
     private var portOrder = DouyuDanmakuClient.ports.shuffled()
     private var portIndex = 0
     private var opened = false
+    /// Consecutive failed/disconnected attempts since the last open or
+    /// received message; drives the exponential reconnect backoff.
+    private var reconnectAttempt = 0
 
     private static let ports = [8501, 8502, 8503, 8504, 8505, 8506]
     private static let heartbeatInterval: TimeInterval = 45
-    private static let reconnectDelay: TimeInterval = 3
+    private static let baseReconnectDelay: TimeInterval = 3
+    private static let maxReconnectDelay: TimeInterval = 30
 
     init(roomId: String,
          onMessage: @escaping (LiveDanmakuMessage) -> Void,
@@ -146,20 +152,31 @@ private final class DouyuDanmakuClient: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
+    /// 3s → 6s → 12s → 24s → 30s cap, with ±20% jitter so many
+    /// clients (or rooms) do not retry in lockstep after an outage.
+    private func nextReconnectDelay() -> TimeInterval {
+        let exponent = Double(min(reconnectAttempt, 4))
+        let base = min(DouyuDanmakuClient.maxReconnectDelay,
+                       DouyuDanmakuClient.baseReconnectDelay * pow(2, exponent))
+        reconnectAttempt += 1
+        return base * Double.random(in: 0.8...1.2)
+    }
+
     private func scheduleReconnect(generation gen: Int) {
         guard !cancelled, gen == generation, !reconnectPending else { return }
         reconnectPending = true
         stopHeartbeat()
         task?.cancel(with: .abnormalClosure, reason: nil)
         task = nil
-        reportStatus("斗鱼弹幕已断开，3 秒后重连")
+        let delay = nextReconnectDelay()
+        reportStatus("斗鱼弹幕已断开，\(max(1, Int(delay.rounded()))) 秒后重连")
         let workItem = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.reconnectWorkItem = nil
             self.connect()
         }
         reconnectWorkItem = workItem
-        queue.asyncAfter(deadline: .now() + DouyuDanmakuClient.reconnectDelay, execute: workItem)
+        queue.asyncAfter(deadline: .now() + delay, execute: workItem)
     }
 
     private func receiveLoop(task: URLSessionWebSocketTask, generation gen: Int) {
@@ -169,6 +186,7 @@ private final class DouyuDanmakuClient: NSObject, URLSessionWebSocketDelegate {
                 guard !self.cancelled, gen == self.generation else { return }
                 switch result {
                 case .success(let message):
+                    self.reconnectAttempt = 0
                     switch message {
                     case .data(let data):
                         self.handle(data: data)
@@ -226,6 +244,7 @@ private final class DouyuDanmakuClient: NSObject, URLSessionWebSocketDelegate {
         queue.async { [weak self] in
             guard let self = self, !self.cancelled, webSocketTask === self.task else { return }
             self.opened = true
+            self.reconnectAttempt = 0
             let gen = self.generation
             let room = DouyuDanmakuClient.escapeSTT(self.roomId)
             self.send(stt: "type@=loginreq/roomid@=\(room)/", generation: gen)

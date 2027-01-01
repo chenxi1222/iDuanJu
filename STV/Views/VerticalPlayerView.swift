@@ -183,6 +183,11 @@ struct PlayerScreen: View {
                         .offset(x: area.minX, y: area.minY)
                         .allowsHitTesting(false).accessibilityHidden(true)
                     }
+                    // 电台（仿 Apple 电台）：纯音频没有画面，封面大图 + 台名
+                    // 垫在视频层之上、触摸/控制层之下，切台跟随当前台 logo。
+                    if series.seriesId == "platform-radio" {
+                        radioArtwork(full)
+                    }
                     Group {
                         if co.current != nil {
                             episodeFeed(full)
@@ -739,6 +744,75 @@ struct PlayerScreen: View {
             if PluginDanmaku.isCapable(pluginID: p, seriesId: series.seriesId, vid: vid) { return true }
         }
         return false
+    }
+
+    /// 电台播放页大封面（仅 platform-radio）：模糊封面作底，当前台
+    /// logo 作圆角大图，台名/分类在图下；播放控制仍是现有播放器 chrome。
+    private func radioArtwork(_ full: CGSize) -> some View {
+        let episode = co.current.flatMap { co.episodes.indices.contains($0) ? co.episodes[$0] : nil }
+        let logo = episode.map { LiveHooks.logo($0) } ?? ""
+        let cover = logo.isEmpty ? series.cover : logo
+        let name = episode.flatMap { $0.title.isEmpty ? nil : $0.title } ?? series.title
+        let category = episode?.page ?? ""
+        let side = min(min(full.width, full.height) * (landscape ? 0.52 : 0.78), 420)
+        return ZStack {
+            Color.black
+            if !cover.isEmpty {
+                CoverBackdrop(url: cover).opacity(0.55)
+                    .frame(width: full.width, height: full.height)
+                Color.black.opacity(0.35)
+                    .frame(width: full.width, height: full.height)
+            }
+            VStack(spacing: 18) {
+                Group {
+                    if cover.isEmpty {
+                        ZStack {
+                            LinearGradient(colors: [STVTheme.accent.opacity(0.85),
+                                                    STVTheme.accentWarm.opacity(0.85)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                            Image(systemName: "radio.fill")
+                                .font(.system(size: 72))
+                                .foregroundStyle(.white.opacity(0.92))
+                        }
+                    } else {
+                        CoverView(url: cover, corner: 0, maxPixelSize: CoverPixels.hero)
+                    }
+                }
+                .frame(width: side, height: side)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
+                }
+                .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+                VStack(spacing: 5) {
+                    Text(name)
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                    if !category.isEmpty {
+                        Text(category)
+                            .font(.system(size: 14))
+                            .foregroundStyle(.white.opacity(0.65))
+                            .lineLimit(1)
+                    }
+                    HStack(spacing: 5) {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(co.paused ? "已暂停" : "正在收听")
+                            .font(.system(size: 12.5, weight: .medium))
+                    }
+                    .foregroundStyle(.white.opacity(0.75))
+                    .padding(.top, 2)
+                }
+                .padding(.horizontal, 32)
+            }
+            .offset(y: landscape ? 0 : -full.height * 0.05)
+        }
+        .frame(width: full.width, height: full.height)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func stage(_ i: Int) -> some View {
@@ -1300,6 +1374,10 @@ struct PlayerScreen: View {
         case .douyu:
             if isQuality { DouyuLive.setSessionQuality(rate: value) }
             else { DouyuLive.setSessionLine(cdn: value) }
+        case .douyin, .twitch, .soop, .radio:
+            // 无原生画质档位；线路选择已在上方经
+            // LivePluginBridge.setSessionStream 记下，重解析即可。
+            break
         case nil:
             if !isQuality, let i = co.current,
                co.episodes.indices.contains(i) {

@@ -8,7 +8,9 @@ import Foundation
 /// page `https://m.huya.com/<profileRoom>`, extracts `lChannelId`
 /// (topSid), `lSubChannelId` (subSid) and `lYyid` (ayyuid) from the
 /// embedded `HNF_GLOBAL_INIT` data, then connects to
-/// `wss://cdnws.api.huya.com` and registers with a TARS-encoded
+/// `wss://cdnws.api.huya.com` (rotating with the verified alternate
+/// `wss://wsapi.huya.com`, used by IINA+; both accept the same TARS
+/// registration and push uri 1400 chat) and registers with a TARS-encoded
 /// WSUserInfo. A fixed heartbeat blob is sent every 60 seconds.
 ///
 /// Wire format is Tencent TARS: each field is a head byte
@@ -39,8 +41,10 @@ import Foundation
 /// including uri 8006 and uri 1400 chat messages with user, color
 /// and text decoded as above.
 ///
-/// Disconnects reconnect after 3 seconds (room ids are cached, so
-/// reconnects go straight to the WebSocket) until the returned
+/// Disconnects reconnect with exponential backoff (3s doubling to a
+/// 30s cap, ±20% jitter; reset on open and on any received message),
+/// rotating endpoints each attempt. Room ids are cached, so
+/// reconnects go straight to the WebSocket, until the returned
 /// connection is cancelled.
 enum HuyaDanmaku {
     static func start(roomId: String,
@@ -78,11 +82,25 @@ private final class HuyaDanmakuClient: NSObject, URLSessionWebSocketDelegate {
     private var reconnectPending = false
     private var opened = false
     private var generation = 0
+    /// Consecutive failed/disconnected attempts since the last open or
+    /// received message; drives the exponential reconnect backoff.
+    private var reconnectAttempt = 0
+    /// Next entry of `endpoints` to try; advances on every WebSocket
+    /// attempt so a dead endpoint is not retried back to back.
+    private var endpointIndex = 0
     /// (ayyuid, topSid, subSid) from the room page; fetched once.
     private var roomArgs: (ayyuid: Int64, topSid: Int64, subSid: Int64)?
 
     private static let heartbeatInterval: TimeInterval = 60
-    private static let reconnectDelay: TimeInterval = 3
+    private static let baseReconnectDelay: TimeInterval = 3
+    private static let maxReconnectDelay: TimeInterval = 30
+    /// Primary is the Simple Live endpoint; the alternate is the one
+    /// IINA+ uses. Both were verified live (101 upgrade, registration
+    /// ack, uri 1400 pushes) against a broadcasting room.
+    private static let endpoints = [
+        "wss://cdnws.api.huya.com",
+        "wss://wsapi.huya.com",
+    ]
     /// Fixed heartbeat blob from the Dart original
     /// (base64 `ABQdAAwsNgBM`): command 20 with an empty payload.
     private static let heartbeatData = Data([0x00, 0x14, 0x1D, 0x00, 0x0C, 0x2C, 0x36, 0x00, 0x4C])
@@ -188,7 +206,10 @@ private final class HuyaDanmakuClient: NSObject, URLSessionWebSocketDelegate {
 
     private func openWebSocket(session: URLSession, generation gen: Int) {
         guard !cancelled, gen == generation else { return }
-        guard let url = URL(string: "wss://cdnws.api.huya.com") else {
+        let endpoint = HuyaDanmakuClient.endpoints[
+            endpointIndex % HuyaDanmakuClient.endpoints.count]
+        endpointIndex += 1
+        guard let url = URL(string: endpoint) else {
             scheduleReconnect(generation: gen)
             return
         }
@@ -206,20 +227,31 @@ private final class HuyaDanmakuClient: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
+    /// 3s → 6s → 12s → 24s → 30s cap, with ±20% jitter so many
+    /// clients (or rooms) do not retry in lockstep after an outage.
+    private func nextReconnectDelay() -> TimeInterval {
+        let exponent = Double(min(reconnectAttempt, 4))
+        let base = min(HuyaDanmakuClient.maxReconnectDelay,
+                       HuyaDanmakuClient.baseReconnectDelay * pow(2, exponent))
+        reconnectAttempt += 1
+        return base * Double.random(in: 0.8...1.2)
+    }
+
     private func scheduleReconnect(generation gen: Int) {
         guard !cancelled, gen == generation, !reconnectPending else { return }
         reconnectPending = true
         stopHeartbeat()
         task?.cancel(with: .abnormalClosure, reason: nil)
         task = nil
-        reportStatus("虎牙弹幕已断开，3 秒后重连")
+        let delay = nextReconnectDelay()
+        reportStatus("虎牙弹幕已断开，\(max(1, Int(delay.rounded()))) 秒后重连")
         let workItem = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.reconnectWorkItem = nil
             self.connect()
         }
         reconnectWorkItem = workItem
-        queue.asyncAfter(deadline: .now() + HuyaDanmakuClient.reconnectDelay, execute: workItem)
+        queue.asyncAfter(deadline: .now() + delay, execute: workItem)
     }
 
     private func receiveLoop(task: URLSessionWebSocketTask, generation gen: Int) {
@@ -229,6 +261,7 @@ private final class HuyaDanmakuClient: NSObject, URLSessionWebSocketDelegate {
                 guard !self.cancelled, gen == self.generation else { return }
                 switch result {
                 case .success(let message):
+                    self.reconnectAttempt = 0
                     if case .data(let data) = message {
                         self.handle(data: data)
                     }
@@ -282,6 +315,7 @@ private final class HuyaDanmakuClient: NSObject, URLSessionWebSocketDelegate {
             guard let self = self, !self.cancelled, webSocketTask === self.task,
                   let args = self.roomArgs else { return }
             self.opened = true
+            self.reconnectAttempt = 0
             let gen = self.generation
             let joinData = HuyaDanmakuClient.encodeJoin(ayyuid: args.ayyuid,
                                                         topSid: args.topSid,
