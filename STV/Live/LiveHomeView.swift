@@ -370,9 +370,8 @@ struct LiveHomeView: View {
     @AppStorage(LiveEPG.urlDefaultsKey) private var epgURL = LiveEPG.defaultURL
     @State private var draftEPGURL = ""
     @State private var epg: [String: [LiveProgramme]] = [:]
-    /// Flat top-level sections: 电视直播 (M3U) alongside the platform rows
-    /// （斗鱼/虎牙/快手/哔哩哔哩/抖音/Twitch/SOOP/电台，3903 起）.
-    @State private var section: LiveSection = .tv
+    /// 选中平台的插件 id（3907 动态平台行）；nil/已删时回退第一个可用平台。
+    @State private var sectionID: String?
     @State private var searchNonce = 0
     /// Favorite channels by normalized name (stable across line/URL churn,
     /// unlike dart_simple_live which keys favorites by line URL).
@@ -383,55 +382,45 @@ struct LiveHomeView: View {
 
     private static let favoritesKey = "stv.live.favoriteChannels"
 
-    enum LiveSection: String, CaseIterable, Identifiable {
-        case tv, douyu, huya, kuaishou, bilibili, douyin, twitch, soop, radio
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .tv: return "电视直播"
-            case .huya: return "虎牙"
-            case .kuaishou: return "快手"
-            case .bilibili: return "哔哩哔哩"
-            case .douyu: return "斗鱼"
-            case .douyin: return "抖音"
-            case .twitch: return "Twitch"
-            case .soop: return "SOOP"
-            case .radio: return "电台"
-            }
-        }
-        var platform: LivePlatformKind? { LivePlatformKind(rawValue: rawValue) }
-        var icon: String {
-            switch self {
-            case .tv: return "tv.fill"
-            case .huya: return "pawprint.fill"
-            case .kuaishou: return "bolt.fill"
-            case .bilibili: return "play.rectangle.fill"
-            case .douyu: return "fish.fill"
-            case .douyin: return "music.note"
-            case .twitch: return "gamecontroller.fill"
-            case .soop: return "play.tv.fill"
-            case .radio: return "radio.fill"
-            }
-        }
+    /// 直播栏平台行（3907 动态化）：按已安装且启用的 live 插件生成，
+    /// 不再写死平台名单——新插件（如 PandaTV）装上即出现，删掉/停用即消失。
+    /// 已知九个（电视/斗鱼/虎牙/快手/哔哩哔哩/抖音/Twitch/SOOP/电台）
+    /// 保持原顺序与图标，未知平台按安装时间排在其后。
+    struct LiveSection: Identifiable, Hashable {
+        /// 插件 id，平台行唯一键。
+        let id: String
+        let title: String
+        let icon: String
+        /// 电视直播走频道清单页（nil）；其余走平台房间页。
+        let platform: LivePlatformKind?
+        var isTV: Bool { platform == nil }
     }
 
-    /// 3902 起直播改订阅版：平台行只显示已安装且启用的 live 插件，
-    /// 删掉插件该平台就消失（和漫画一样），不再内置自动装回/原生回退。
     private var availableSections: [LiveSection] {
         _ = pluginStore.revision
-        return LiveSection.allCases.filter { item in
-            if item == .tv { return LivePluginBridge.activeTVPluginID != nil }
-            guard let platform = item.platform else { return false }
-            return LivePluginBridge.activePluginID(for: platform) != nil
+        let plugins = LivePluginBridge.activeLivePlugins()
+        let sections = plugins.map { rec -> (section: LiveSection, rank: Int, installedAt: Date) in
+            let kind = LivePlatformKind(pluginID: rec.id, pluginName: rec.manifest.name)
+            if rec.id == LivePluginBridge.tvPluginID {
+                return (LiveSection(id: rec.id, title: "电视直播", icon: "tv.fill", platform: nil),
+                        kind.sortRank, rec.installedAt)
+            }
+            return (LiveSection(id: rec.id, title: kind.title, icon: kind.icon, platform: kind),
+                    kind.sortRank, rec.installedAt)
         }
+        return sections.sorted {
+            if $0.rank != $1.rank { return $0.rank < $1.rank }
+            if $0.installedAt != $1.installedAt { return $0.installedAt < $1.installedAt }
+            return $0.section.title < $1.section.title
+        }.map(\.section)
     }
     private var activeSection: LiveSection? {
-        availableSections.contains(section) ? section : availableSections.first
+        availableSections.first { $0.id == sectionID } ?? availableSections.first
     }
 
     private var searchPlaceholder: String {
-        activeSection == .tv ? "在「电视直播」\(channels.count) 个频道中搜索"
-            : activeSection == .radio ? "搜索电台（回车搜索）"
+        activeSection?.isTV == true ? "在「电视直播」\(channels.count) 个频道中搜索"
+            : activeSection?.platform == .radio ? "搜索电台（回车搜索）"
                         : "搜索\(activeSection?.title ?? "直播")直播间（回车搜索）"
     }
 
@@ -469,12 +458,12 @@ struct LiveHomeView: View {
             if availableSections.isEmpty {
                 ScrollView {
                     DSEmptyState("还没有直播插件", systemImage: "antenna.radiowaves.left.and.right",
-                                 message: "直播已改订阅版：到「我的 → 插件」添加合并订阅，安装电视/斗鱼/虎牙/快手/哔哩哔哩/抖音/Twitch/SOOP/电台直播插件后，这里才会出现对应平台。删掉插件，平台也会随之消失。")
+                                 message: "直播已改订阅版：到「我的 → 插件」添加合并订阅，安装任意直播插件（电视/斗鱼/虎牙/快手/哔哩哔哩/抖音/Twitch/SOOP/电台/PandaTV 等）后，这里才会出现对应平台。删掉插件，平台也会随之消失。")
                         .padding(.top, 80).padding(.horizontal, 16)
                 }
             } else if let platform = activeSection?.platform {
                 LivePlatformView(platform: platform, searchQuery: query, searchNonce: searchNonce)
-                    .id(platform.rawValue)
+                    .id(platform.pluginID)
             } else {
                 tvBody
             }
@@ -555,7 +544,7 @@ struct LiveHomeView: View {
                     TextField(searchPlaceholder, text: $query,
                               prompt: Text(searchPlaceholder).foregroundColor(STVTheme.secondary))
                         .submitLabel(.search)
-                        .onSubmit { if activeSection != .tv { searchNonce += 1 } }
+                        .onSubmit { if activeSection?.isTV != true { searchNonce += 1 } }
                         .font(.system(size: 14.5)).foregroundStyle(STVTheme.text).tint(STVTheme.accent)
                         .accessibilityIdentifier("live.search.input")
                     if !query.isEmpty {
@@ -570,7 +559,7 @@ struct LiveHomeView: View {
                 .foregroundStyle(STVTheme.secondary)
                 .padding(.horizontal, 14).frame(height: 42).contentShape(Capsule())
                 .ymControlSurface(Capsule(style: .continuous), floating: true)
-                if activeSection == .tv {
+                if activeSection?.isTV == true {
                 // 手动刷新按钮: force-refetch the subscription now,
                 // bypassing the 6-hour cache (same as pull-to-refresh).
                 Button { Task { await load(force: true) } } label: {
@@ -611,13 +600,13 @@ struct LiveHomeView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 8) {
                     ForEach(availableSections) { item in
-                        GlassChip(title: item.title, selected: activeSection == item, systemImage: item.icon) { section = item }
+                        GlassChip(title: item.title, selected: activeSection?.id == item.id, systemImage: item.icon) { sectionID = item.id }
                     }
                 }.padding(.horizontal, 16)
             }
             .frame(height: 34)
             .compatScrollBounceBasedOnSize(axes: .horizontal)
-            if activeSection == .tv && !channels.isEmpty {
+            if activeSection?.isTV == true && !channels.isEmpty {
                 // 中间分类行：全部/收藏 + 国内/港台/国外/其他
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 8) {

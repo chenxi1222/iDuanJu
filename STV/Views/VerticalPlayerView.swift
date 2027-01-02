@@ -1362,27 +1362,27 @@ struct PlayerScreen: View {
         if let platform = Self.livePlatform(seriesId: series.seriesId), !isQuality {
             LivePluginBridge.setSessionStream(platform: platform, name: value)
         }
-        switch Self.livePlatform(seriesId: series.seriesId) {
-        case .huya:
+        // 3907 平台动态化后按 rawValue 分发原生档位；动态/新平台无原生
+        // 画质档位，线路选择已在上方经 setSessionStream 记下，重解析即可。
+        switch Self.livePlatform(seriesId: series.seriesId)?.rawValue {
+        case "huya":
             if isQuality { HuyaLive.setSessionQuality(bitRate: Int64(value)) }
             else { HuyaLive.setSessionLine(value) }
-        case .kuaishou:
+        case "kuaishou":
             if isQuality { KuaishouLive.setSessionQuality(name: value) }
-        case .bilibili:
+        case "bilibili":
             if isQuality { BilibiliLive.setSessionQuality(qn: Int64(value)) }
             else { BilibiliLive.setSessionLine(index: Int(value)) }
-        case .douyu:
+        case "douyu":
             if isQuality { DouyuLive.setSessionQuality(rate: value) }
             else { DouyuLive.setSessionLine(cdn: value) }
-        case .douyin, .twitch, .soop, .radio:
-            // 无原生画质档位；线路选择已在上方经
-            // LivePluginBridge.setSessionStream 记下，重解析即可。
-            break
         case nil:
             if !isQuality, let i = co.current,
                co.episodes.indices.contains(i) {
                 LiveTVLineSelection.set(name: co.episodes[i].title, url: value)
             }
+        default:
+            break
         }
         co.reopenCurrentStream()
         closePanel()

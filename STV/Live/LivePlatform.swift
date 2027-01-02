@@ -9,19 +9,73 @@ import Combine
 /// categories, room lists and play URLs are never cached as static data
 /// (signed play URLs expire in minutes, so they are resolved on tap).
 
-enum LivePlatformKind: String, CaseIterable, Identifiable {
-    case douyu, huya, kuaishou, bilibili, douyin, twitch, soop, radio
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .huya: return "虎牙"
-        case .kuaishou: return "快手"
-        case .bilibili: return "哔哩哔哩"
-        case .douyu: return "斗鱼"
-        case .douyin: return "抖音"
-        case .twitch: return "Twitch"
-        case .soop: return "SOOP"
-        case .radio: return "电台"
+/// 直播平台（3907 起动态化）：不再是写死的枚举，而是由已安装且启用的
+/// type=live 插件生成——新直播插件（如 PandaTV）装上就出现在直播栏，
+/// 删掉/停用即消失，不用改宿主重新打包。已知平台保留原顺序、标题与图标；
+/// 未知平台排在已知平台之后，标题取插件名（去掉尾部「直播」）。
+struct LivePlatformKind: Hashable, Identifiable {
+    /// 平台 slug（插件 id `com.idj.live.<slug>` 的尾段；非该格式的插件用完整 id）。
+    let rawValue: String
+    let title: String
+    /// 实际插件 id（取流/分类/搜索都走它）。
+    let pluginID: String
+    var id: String { pluginID }
+
+    init(rawValue: String, title: String? = nil, pluginID: String? = nil) {
+        self.rawValue = rawValue
+        self.pluginID = pluginID ?? "com.idj.live.\(rawValue)"
+        self.title = title ?? Self.knownTitles[rawValue] ?? rawValue
+    }
+
+    /// 由已装插件生成平台；已知 slug 用定版标题，其余用插件名。
+    init(pluginID: String, pluginName: String) {
+        let prefix = "com.idj.live."
+        let slug = pluginID.hasPrefix(prefix) ? String(pluginID.dropFirst(prefix.count)) : pluginID
+        var name = pluginName.trimmingCharacters(in: .whitespaces)
+        if name.hasSuffix("直播") { name = String(name.dropLast(2)) }
+        self.init(rawValue: slug,
+                  title: Self.knownTitles[slug] ?? (name.isEmpty ? slug : name),
+                  pluginID: pluginID)
+    }
+
+    static func == (lhs: LivePlatformKind, rhs: LivePlatformKind) -> Bool {
+        lhs.rawValue == rhs.rawValue
+    }
+    func hash(into hasher: inout Hasher) { hasher.combine(rawValue) }
+
+    static let douyu = LivePlatformKind(rawValue: "douyu")
+    static let huya = LivePlatformKind(rawValue: "huya")
+    static let kuaishou = LivePlatformKind(rawValue: "kuaishou")
+    static let bilibili = LivePlatformKind(rawValue: "bilibili")
+    static let douyin = LivePlatformKind(rawValue: "douyin")
+    static let twitch = LivePlatformKind(rawValue: "twitch")
+    static let soop = LivePlatformKind(rawValue: "soop")
+    static let radio = LivePlatformKind(rawValue: "radio")
+
+    /// 已知平台定版标题（与插件名不一致时以此为准，如电台/哔哩哔哩）。
+    static let knownTitles: [String: String] = [
+        "tv": "电视直播", "douyu": "斗鱼", "huya": "虎牙", "kuaishou": "快手",
+        "bilibili": "哔哩哔哩", "douyin": "抖音", "twitch": "Twitch",
+        "soop": "SOOP", "radio": "电台", "panda": "PandaTV",
+    ]
+    /// 已知平台在直播栏的固定顺序（电视最前，其余与 3906 一致）；
+    /// 未知平台按安装时间排在其后。
+    static let knownOrder: [String] = [
+        "tv", "douyu", "huya", "kuaishou", "bilibili", "douyin", "twitch", "soop", "radio",
+    ]
+    var sortRank: Int { Self.knownOrder.firstIndex(of: rawValue) ?? Self.knownOrder.count }
+    var icon: String {
+        switch rawValue {
+        case "tv": return "tv.fill"
+        case "huya": return "pawprint.fill"
+        case "kuaishou": return "bolt.fill"
+        case "bilibili": return "play.rectangle.fill"
+        case "douyu": return "fish.fill"
+        case "douyin": return "music.note"
+        case "twitch": return "gamecontroller.fill"
+        case "soop": return "play.tv.fill"
+        case "radio": return "radio.fill"
+        default: return "play.tv.fill"
         }
     }
 }

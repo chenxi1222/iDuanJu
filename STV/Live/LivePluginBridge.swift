@@ -10,7 +10,13 @@ import Foundation
 /// 弹幕仍走原生（插件不接弹幕协议）。
 enum LivePluginBridge {
     static func pluginID(for platform: LivePlatformKind) -> String {
-        "com.idj.live.\(platform.rawValue)"
+        platform.pluginID
+    }
+
+    /// 已安装且启用的全部 live 插件（3907 动态平台行的数据源）：
+    /// 直播栏按此生成平台，删掉/停用插件对应平台即消失。
+    static func activeLivePlugins() -> [InstalledPlugin] {
+        PluginStore.allSnapshot().filter { $0.enabled && $0.manifest.type == .live }
     }
     static let tvPluginID = "com.idj.live.tv"
 
